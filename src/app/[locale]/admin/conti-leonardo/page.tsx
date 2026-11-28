@@ -33,6 +33,7 @@ declare global {
 
 type MonthData = {
   autoGrossCents: number;
+  recordedOrderRefundCents?: number;
   autoShippingCents: number;
   autoVatCents: number;
   autoStripeFeeCents: number;
@@ -82,6 +83,8 @@ function centsToInputValue(cents: number, allowEmpty = false) {
 export default function ContiLeonardoPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [isParsing, setIsParsing] = useState(false);
   const [selectedYear, setSelectedYear] = useState("all");
 
@@ -110,17 +113,18 @@ export default function ContiLeonardoPage() {
 
   const fetchData = async () => {
     setLoading(true);
+    setLoadFailed(false);
     try {
       const res = await adminFetch("/api/admin/conti-leonardo");
       const json = await res.json();
-      if (json.ok) {
-        setMonthsData(json.monthsData || {});
-        setOverrides(json.overrides || {});
-        setVatRatePercent(json.vatRate ?? 4);
-        setTastingVatRate(json.tastingVatRate ?? 10);
-        setUnresolvedTastingPayments(json.unresolvedTastingPayments ?? 0);
-      }
+      if (!res.ok || !json.ok) throw new Error("Caricamento fallito");
+      setMonthsData(json.monthsData || {});
+      setOverrides(json.overrides || {});
+      setVatRatePercent(json.vatRate ?? 4);
+      setTastingVatRate(json.tastingVatRate ?? 10);
+      setUnresolvedTastingPayments(json.unresolvedTastingPayments ?? 0);
     } catch (error) {
+      setLoadFailed(true);
       console.error("Errore fetch dati conti leonardo:", error);
     } finally {
       setLoading(false);
@@ -133,13 +137,16 @@ export default function ContiLeonardoPage() {
 
   const saveOverrides = async (updatedOverrides: typeof overrides) => {
     setSaving(true);
+    setSaveFailed(false);
     try {
-      await adminFetch("/api/admin/conti-leonardo", {
+      const response = await adminFetch("/api/admin/conti-leonardo", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ overrides: updatedOverrides }),
       });
+      if (!response.ok) throw new Error("Salvataggio fallito");
     } catch (error) {
+      setSaveFailed(true);
       console.error("Errore salvataggio conti leonardo:", error);
     } finally {
       setSaving(false);
@@ -469,7 +476,7 @@ export default function ContiLeonardoPage() {
               <Loader2 className="h-3.5 w-3.5 animate-spin text-neutral-500" />
               <span>Salvataggio...</span>
             </>
-          ) : (
+          ) : saveFailed || loadFailed || loading ? null : (
             <>
               <CheckCircle className="h-3.5 w-3.5 text-emerald-500" />
               <span>Tutti i dati sono salvati</span>
@@ -478,6 +485,21 @@ export default function ContiLeonardoPage() {
         </div>
       </div>
 
+      {loadFailed && (
+        <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Dati di Conti Leonardo non disponibili. <button type="button" onClick={fetchData} className="underline">Riprova</button>
+        </p>
+      )}
+      {saveFailed && (
+        <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          Salvataggio delle rettifiche fallito. <button type="button" onClick={() => saveOverrides(overrides)} className="underline">Riprova</button>
+        </p>
+      )}
+      {!loading && !loadFailed && (
+        <p className="text-xs text-neutral-600">
+          Rimborsi ordini registrati nel periodo visualizzato {euro(filteredMonths.reduce((sum, month) => sum + (monthsData[month]?.recordedOrderRefundCents ?? 0), 0))}
+        </p>
+      )}
       {unresolvedTastingPayments > 0 && (
         <p role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Importo Stripe da verificare per {unresolvedTastingPayments} {unresolvedTastingPayments === 1 ? "checkout degustazione" : "checkout degustazioni"}.

@@ -92,7 +92,10 @@ export type CommercialEconomicsSummary = {
     shippingCents: number | null;
     voucherGrossCents: number;
     tastingGrossCents: number;
+    tastingVatCents: number | null;
     stripeFeeCents: number | null;
+    paidStripeFeeCents: number | null;
+    refundCoverage: "orders_only";
     hasCompleteFiscalData: boolean;
   };
   contributionMargin: {
@@ -355,11 +358,17 @@ export function summarizeCommercialEconomics(
   let shippingCents = 0;
   let stripeFeeCents = 0;
   let hasMissingSubtotal = false;
+  let hasMissingDiscount = false;
   let hasMissingVat = false;
   let hasMissingShipping = false;
   let hasMissingStripeFee = false;
+  let allStripeFeeCents = 0;
+  let hasMissingAnyStripeFee = false;
   let voucherGrossCents = 0;
   let tastingGrossCents = 0;
+  let tastingVatCents = 0;
+  let tastingPayments = 0;
+  let hasMissingTastingVat = false;
   let netGoodsRevenueCents = 0;
 
   for (const tx of transactions) {
@@ -371,6 +380,14 @@ export function summarizeCommercialEconomics(
       acc.paidTransactions += 1;
       acc.grossRevenueCents += tx.paidAmountCents;
       acc.cohortRefundsCents += tx.refundCents;
+      if (tx.stripeFeeCents === null) hasMissingAnyStripeFee = true;
+      else allStripeFeeCents += tx.stripeFeeCents;
+
+      if (tx.channel === "voucher" || tx.channel === "tasting") {
+        tastingPayments++;
+        if (tx.vatCents === null) hasMissingTastingVat = true;
+        else tastingVatCents += tx.vatCents;
+      }
 
       if (tx.channel === "voucher") {
         voucherGrossCents += tx.paidAmountCents;
@@ -385,7 +402,8 @@ export function summarizeCommercialEconomics(
         if (tx.subtotalCents === null) hasMissingSubtotal = true;
         else goodsSubtotalCents += tx.subtotalCents;
 
-        if (tx.discountCents !== null) goodsDiscountCents += tx.discountCents;
+        if (tx.discountCents === null) hasMissingDiscount = true;
+        else goodsDiscountCents += tx.discountCents;
 
         if (tx.vatCents === null) hasMissingVat = true;
         else goodsVatCents += tx.vatCents;
@@ -435,10 +453,11 @@ export function summarizeCommercialEconomics(
   const cohortRefundsCents = revenueByChannel.reduce((s, r) => s + r.cohortRefundsCents, 0);
   const netCashCents = grossPaymentsCents - refundsInPeriodCents;
   const averageTransactionCents = paidTransactions > 0 ? Math.round(grossPaymentsCents / paidTransactions) : null;
-  const averageTransactionEur = paidTransactions > 0 ? +((grossPaymentsCents / 100) / paidTransactions).toFixed(2) : null;
+  const averageTransactionEur = averageTransactionCents === null ? null : centsToEur(averageTransactionCents);
 
   const hasGoodsPaid = (revenueByChannelMap.storefront.paidTransactions + revenueByChannelMap.quote.paidTransactions) > 0;
-  const hasCompleteFiscalData = hasGoodsPaid && !hasMissingSubtotal && !hasMissingVat && !hasMissingShipping && voucherGrossCents === 0 && tastingGrossCents === 0;
+  const hasCompleteFiscalData = hasGoodsPaid && !hasMissingSubtotal && !hasMissingVat && !hasMissingShipping &&
+    !hasMissingDiscount && voucherGrossCents === 0 && tastingGrossCents === 0;
   const estimatedMarginCents = hasGoodsPaid ? Math.round(netGoodsRevenueCents * ASSUMED_GOODS_MARGIN_RATE) : null;
 
   return {
@@ -460,12 +479,15 @@ export function summarizeCommercialEconomics(
     fiscalBreakdown: {
       goodsGrossCents,
       goodsSubtotalCents: hasGoodsPaid && !hasMissingSubtotal ? goodsSubtotalCents : null,
-      goodsDiscountCents: hasGoodsPaid ? goodsDiscountCents : null,
+      goodsDiscountCents: hasGoodsPaid && !hasMissingDiscount ? goodsDiscountCents : null,
       goodsVatCents: hasGoodsPaid && !hasMissingVat ? goodsVatCents : null,
       shippingCents: hasGoodsPaid && !hasMissingShipping ? shippingCents : null,
       voucherGrossCents,
       tastingGrossCents,
+      tastingVatCents: tastingPayments > 0 && !hasMissingTastingVat ? tastingVatCents : null,
       stripeFeeCents: hasGoodsPaid && !hasMissingStripeFee ? stripeFeeCents : null,
+      paidStripeFeeCents: paidTransactions > 0 && !hasMissingAnyStripeFee ? allStripeFeeCents : null,
+      refundCoverage: "orders_only",
       hasCompleteFiscalData,
     },
     contributionMargin: {

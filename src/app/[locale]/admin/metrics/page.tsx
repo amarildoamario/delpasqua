@@ -1,3 +1,5 @@
+import { readFinanceLedger } from "@/lib/server/financeLedger";
+import { summarizeCommercialEconomics } from "@/lib/server/commercialTransactions";
 import { SITE_ANALYTICS_FILTER } from "@/lib/server/analyticsFilters";
 import React from "react";
 import { Link } from "@/i18n/routing";
@@ -150,7 +152,11 @@ export default async function AdminMetricsPage({
   }
 
   const voucherCheckouts = readVoucherCheckouts(prisma, start, endExclusive);
-  const sales = await readSalesMetrics(prisma, start, endExclusive, sessionDeviceMap, voucherCheckouts);
+  const [sales, ledger] = await Promise.all([
+    readSalesMetrics(prisma, start, endExclusive, sessionDeviceMap, voucherCheckouts),
+    readFinanceLedger(prisma, { start, endExclusive }, voucherCheckouts),
+  ]);
+  const economics = summarizeCommercialEconomics(ledger.transactions, start, endExclusive);
   const paidVouchers = paidVouchersInPeriod(await voucherCheckouts, start, endExclusive).sort((a, b) => +b.paidAt - +a.paidAt);
   const conversionAnalytics = salesConversion(sales.paidOrders, uniqueSessions);
 
@@ -166,7 +172,7 @@ export default async function AdminMetricsPage({
   }
   const bounceSessions = sessionPageCounts.filter((c) => c === 1).length;
   const bounceRate = uniqueSessions > 0 ? bounceSessions / uniqueSessions : null;
-  const revenuePerSessionEur = uniqueSessions > 0 ? +(sales.realizedRevenueEur / uniqueSessions).toFixed(2) : null;
+  const revenuePerSessionEur = uniqueSessions > 0 ? +(economics.grossPaymentsEur / uniqueSessions).toFixed(2) : null;
 
   const [pageViewGroups, pageDurationGroups] = await Promise.all([
     prisma.analyticsEvent.groupBy({
@@ -333,7 +339,7 @@ export default async function AdminMetricsPage({
     checkedAt: periodMeta.observedThrough,
   });
   const unavailableMetrics = [
-    ...(sales.economics.contributionMargin.actualMarginCents === null
+    ...(economics.contributionMargin.actualMarginCents === null
       ? ["Margine di contribuzione effettivo (COGS reale non registrato; esposta stima ipotetica 60% sui soli beni)"]
       : []),
     "Saldo finale carrelli / valore carrelli persi (non ricostruibile dai soli eventi add_to_cart)",
@@ -344,7 +350,7 @@ export default async function AdminMetricsPage({
   const adSpendSetting = await (prisma as { setting?: { findUnique: (args: unknown) => Promise<{ value: string } | null> } }).setting?.findUnique?.({ where: { key: "monthlyAdSpendEur" } })?.catch(() => null);
   const monthlyAdSpendEur = adSpendSetting && !Number.isNaN(Number(adSpendSetting.value)) ? Number(adSpendSetting.value) : 0;
   const cacEur = monthlyAdSpendEur > 0 && sales.newPayingCustomers > 0 ? +(monthlyAdSpendEur / sales.newPayingCustomers).toFixed(2) : null;
-  const roas = monthlyAdSpendEur > 0 ? +(sales.realizedRevenueEur / monthlyAdSpendEur).toFixed(2) : null;
+  const roas = monthlyAdSpendEur > 0 ? +(economics.grossPaymentsEur / monthlyAdSpendEur).toFixed(2) : null;
 
   const activityLinks = ACTIVITY_TIMEFRAMES.map((item) => {
     const query = new URLSearchParams({ start: startISO, end: endISO, activity: item.key });
@@ -416,13 +422,13 @@ export default async function AdminMetricsPage({
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
         <Kpi
           title="Incassi Commerciali Lordi"
-          value={formatEur(sales.economics.grossPaymentsEur)}
-          subtitle={`${nice(sales.economics.paidTransactions)} transazioni · Netto: ${formatEur(sales.economics.netCashEur)}`}
+          value={formatEur(economics.grossPaymentsEur)}
+          subtitle={`${nice(economics.paidTransactions)} transazioni · Netto: ${formatEur(economics.netCashEur)}`}
         />
         <Kpi
           title="Incasso Medio Transazione"
-          value={formatEur(sales.economics.averageTransactionEur)}
-          subtitle={`Shop: ${formatEur(sales.economics.revenueByChannelMap.storefront.averageTransactionEur)} · Prev.: ${formatEur(sales.economics.revenueByChannelMap.quote.averageTransactionEur)}`}
+          value={formatEur(economics.averageTransactionEur)}
+          subtitle={`Shop: ${formatEur(economics.revenueByChannelMap.storefront.averageTransactionEur)} · Prev.: ${formatEur(economics.revenueByChannelMap.quote.averageTransactionEur)}`}
         />
         <Kpi
           title="Valore Lordo Aggiunte Carrello"
@@ -430,9 +436,14 @@ export default async function AdminMetricsPage({
           subtitle={`Media aggiunte: ${formatEur(avgCartValueEur)} (${nice(cartsWithAdditions)} carrelli; ${nice(unpricedUnits)} n/d)`}
         />
         <Kpi
-          title="Valore Checkout Chiusi Non Pagati"
-          value={formatEur(sales.lostCheckoutRevenueEur)}
-          subtitle={`${nice(insights.checkoutCohort.definitiveClosedUnpaid)} chiusi · ${nice(insights.checkoutCohort.openPending + insights.checkoutCohort.canceledReturnOpen)} aperti`}
+          title="Tentativi di checkout non pagati"
+          value={formatEur((insights.checkoutCohort.amountsCents.started - insights.checkoutCohort.amountsCents.paid) / 100)}
+          subtitle="Tentativi aperti e chiusi senza pagamento"
+        />
+        <Kpi
+          title="Opportunità uniche chiuse senza pagamento"
+          value={formatEur(insights.checkoutCohort.opportunities.closedUnpaidEur)}
+          subtitle="Tentativi raggruppati per opportunità, escluse quelle recuperate"
         />
         <Kpi
           title="Attach Rate Olio + Vino"
@@ -461,8 +472,8 @@ export default async function AdminMetricsPage({
         />
         <Kpi
           title="Margine Contribuzione (Stima 60%)"
-          value={formatEur(sales.economics.contributionMargin.estimatedMarginEur)}
-          subtitle={`Stima ipotetica su ${formatEur(sales.economics.contributionMargin.netGoodsRevenueEur)} soli beni (COGS n/d)`}
+          value={formatEur(economics.contributionMargin.estimatedMarginEur)}
+          subtitle={`Stima ipotetica su ${formatEur(economics.contributionMargin.netGoodsRevenueEur)} soli beni (COGS n/d)`}
         />
         <Kpi
           title="Nuovi vs Ritorno Storico"
@@ -478,7 +489,7 @@ export default async function AdminMetricsPage({
     </div>
 
     <V7EconomicsSection
-      economics={sales.economics}
+      economics={economics}
       daily={insights.daily}
       forecasts={insights.forecasts}
       reconciliation={reconciliation}

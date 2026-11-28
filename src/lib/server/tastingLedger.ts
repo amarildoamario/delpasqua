@@ -10,6 +10,13 @@ type Payment = {
   stripeFeeCents: number;
 };
 
+type RecordedVoucher = {
+  paidAt: Date;
+  totalCents: number;
+  stripePaymentIntentId?: string | null;
+  checkout: { stripeSessionId: string };
+};
+
 export function estimateStripeFeeCents(totalCents: number) {
   return Math.round(totalCents * 0.015 + 25);
 }
@@ -70,75 +77,106 @@ function sessionAmounts(session: Stripe.Checkout.Session | null) {
 }
 
 export async function readTastingLedger(
-  db: Pick<PrismaClient, "tastingVoucher" | "tastingBooking" | "stripeWebhookEvent">,
+  db: Partial<Pick<PrismaClient, "tastingVoucher" | "tastingBooking" | "stripeWebhookEvent">>,
   stripe: Stripe | null,
+  range?: { start: Date; endExclusive: Date },
+  recordedVouchers?: Promise<RecordedVoucher[]>,
 ) {
   const [vouchers, bookings] = await Promise.all([
-    db.tastingVoucher.findMany({
+    recordedVouchers ?? db.tastingVoucher?.findMany({
       where: {
         isTest: false,
         totalCents: { not: VOUCHER_TEST_AMOUNT_CENTS },
         checkout: { livemode: true, proposal: { totalCents: { not: VOUCHER_TEST_AMOUNT_CENTS } } },
       },
-      select: { paidAt: true, totalCents: true, checkout: { select: { stripeSessionId: true } } },
+      select: { paidAt: true, totalCents: true, stripePaymentIntentId: true, checkout: { select: { stripeSessionId: true } } },
     }).catch((error: unknown) => {
       if (typeof error === "object" && error !== null && "code" in error && error.code === "P2021") return [];
       throw error;
-    }),
-    db.tastingBooking.findMany({
+    }) ?? [],
+    db.tastingBooking?.findMany({
       where: { voucherId: null, stripeSessionId: { startsWith: "cs_live_" } },
       select: { stripeSessionId: true },
-    }),
+    }) ?? [],
   ]);
 
   const bookingSessions = bookings.flatMap(({ stripeSessionId }) => stripeSessionId ? [stripeSessionId] : []);
-  const events = bookingSessions.length ? await db.stripeWebhookEvent.findMany({
+  const events = bookingSessions.length && db.stripeWebhookEvent ? await db.stripeWebhookEvent.findMany({
     where: {
       sessionId: { in: bookingSessions },
       livemode: true,
-      paymentIntentId: { not: null },
       OR: [
-        { outcome: "processed", type: "checkout.session.completed" },
-        { outcome: { in: ["processed", "review"] }, type: "checkout.session.async_payment_succeeded" },
+        { outcome: "processed", type: "checkout.session.completed", paymentIntentId: { not: null } },
+        { outcome: { in: ["processed", "review"] }, type: "checkout.session.async_payment_succeeded", paymentIntentId: { not: null } },
+        { outcome: "processed", type: "checkout.session.async_payment_failed" },
       ],
     },
     orderBy: [{ created: "asc" }, { eventId: "asc" }],
-    select: { sessionId: true, created: true, type: true, payloadSnippet: true },
+    select: { sessionId: true, created: true, type: true, payloadSnippet: true, paymentIntentId: true },
   }) : [];
 
-  const candidates = new Map<string, { paidAt: Date; snapshot: ReturnType<typeof readPaymentSnapshot> }>();
+  const candidates = new Map<string, {
+    paidAt: Date; snapshot: ReturnType<typeof readPaymentSnapshot>; intent?: string | null; confirmed: boolean;
+  }>();
+  const failedSessions = new Set(events
+    .filter((event) => event.type === "checkout.session.async_payment_failed")
+    .map((event) => event.sessionId));
   for (const event of events) {
     if (!event.sessionId) continue;
+    if (event.type !== "checkout.session.completed" && event.type !== "checkout.session.async_payment_succeeded") continue;
     const snapshot = readPaymentSnapshot(event.payloadSnippet);
     const asyncSuccess = event.type === "checkout.session.async_payment_succeeded";
-    if (!asyncSuccess && (candidates.has(event.sessionId) || (snapshot?.paymentStatus && snapshot.paymentStatus !== "paid"))) continue;
-    candidates.set(event.sessionId, { paidAt: new Date(event.created * 1000), snapshot });
+    const previous = candidates.get(event.sessionId);
+    if (previous && (!asyncSuccess || previous.confirmed)) continue;
+    if (!asyncSuccess && (snapshot?.paymentStatus
+      ? snapshot.paymentStatus !== "paid"
+      : failedSessions.has(event.sessionId))) continue;
+    candidates.set(event.sessionId, {
+      paidAt: new Date(event.created * 1000), snapshot, intent: event.paymentIntentId,
+      confirmed: asyncSuccess || snapshot?.paymentStatus === "paid",
+    });
   }
 
   const sources = [
     ...vouchers.map((voucher) => ({
+      channel: "voucher" as const, intent: voucher.stripePaymentIntentId,
       sessionId: voucher.checkout.stripeSessionId, paidAt: voucher.paidAt, recordedGross: voucher.totalCents,
     })),
-    ...Array.from(candidates, ([sessionId, { paidAt, snapshot }]) => ({
-      sessionId, paidAt, recordedGross: snapshot?.paymentStatus === "paid" ? snapshot.grossCents : undefined,
+    ...Array.from(candidates, ([sessionId, { paidAt, snapshot, intent }]) => ({
+      channel: "tasting" as const, intent,
+      sessionId, paidAt, recordedGross: snapshot?.grossCents,
       recordedVat: snapshot?.vatCents,
     })),
-  ];
-  const payments: Payment[] = [];
-  let unresolvedBookings = 0;
+  ].filter(({ paidAt }) => !range || (paidAt >= range.start && paidAt < range.endExclusive));
+  const payments: Array<Payment & {
+    channel: "voucher" | "tasting";
+    sessionId: string;
+    intent: string | null;
+    recordedVatCents: number | null;
+    recordedStripeFeeCents: number | null;
+  }> = [];
+  const unresolvedPaymentDates: Date[] = [];
   for (let index = 0; index < sources.length; index += 8) {
     const batch = await Promise.all(sources.slice(index, index + 8).map(async (source) => {
       const session = await readPaidStripeSession(stripe, source.sessionId);
       const amounts = sessionAmounts(session);
-      const gross = amounts?.grossCents ?? source.recordedGross;
+      const gross = source.recordedGross ?? amounts?.grossCents;
       if (gross !== undefined) {
         const vat = amounts?.vatCents ?? ("recordedVat" in source ? source.recordedVat : undefined);
-        return tastingPayment(source.paidAt, gross, vat ?? undefined, amounts?.feeCents);
+        const intent = session?.payment_intent;
+        return {
+          ...tastingPayment(source.paidAt, gross, vat ?? undefined, amounts?.feeCents),
+          channel: source.channel,
+          sessionId: source.sessionId,
+          intent: source.intent ?? (typeof intent === "string" ? intent : intent?.id ?? null),
+          recordedVatCents: vat ?? null,
+          recordedStripeFeeCents: amounts?.feeCents ?? null,
+        };
       }
-      if (!session) unresolvedBookings += 1;
+      unresolvedPaymentDates.push(source.paidAt);
       return null;
     }));
     for (const payment of batch) if (payment) payments.push(payment);
   }
-  return { payments, unresolvedBookings };
+  return { payments, unresolvedBookings: unresolvedPaymentDates.length, unresolvedPaymentDates };
 }

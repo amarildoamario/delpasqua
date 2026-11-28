@@ -5,16 +5,20 @@ import { calcVatCentsFromSubtotal } from "./vat";
 
 export type DashboardFinanceOrder = {
   createdAt: Date;
+  paidAt?: Date | null;
   totalCents: number;
   subtotalCents: number;
   shippingCents: number;
   vatCents: number;
   stripeFeeCents: number;
+  resolvedStripeFeeCents?: number;
 };
 
 export type DashboardFinanceVoucher = {
   paidAt: Date;
   totalCents: number;
+  vatCents?: number;
+  stripeFeeCents?: number;
 };
 
 export type MonthlyFinanceOverride = {
@@ -30,6 +34,10 @@ type MonthTotals = {
   vat: number;
   stripe: number;
   leonardo: number;
+  payments: number;
+  tastingPayments: number;
+  tastingGross: number;
+  tastingVat: number;
 };
 
 function deriveOrderVatCents(
@@ -41,12 +49,19 @@ function deriveOrderVatCents(
 }
 
 function addToMonth(map: Record<string, MonthTotals>, monthKey: string, entry: MonthTotals) {
-  const bucket = (map[monthKey] ??= { gross: 0, shipping: 0, vat: 0, stripe: 0, leonardo: 0 });
+  const bucket = (map[monthKey] ??= {
+    gross: 0, shipping: 0, vat: 0, stripe: 0, leonardo: 0, payments: 0,
+    tastingPayments: 0, tastingGross: 0, tastingVat: 0,
+  });
   bucket.gross += entry.gross;
   bucket.shipping += entry.shipping;
   bucket.vat += entry.vat;
   bucket.stripe += entry.stripe;
   bucket.leonardo += entry.leonardo;
+  bucket.payments += entry.payments;
+  bucket.tastingPayments += entry.tastingPayments;
+  bucket.tastingGross += entry.tastingGross;
+  bucket.tastingVat += entry.tastingVat;
 }
 
 export function computeDashboardFinance(args: {
@@ -61,20 +76,29 @@ export function computeDashboardFinance(args: {
 
   const entries: Array<{ at: Date } & MonthTotals> = [
     ...monthlyOrders.map((order) => ({
-      at: new Date(order.createdAt),
+      at: order.paidAt ?? order.createdAt,
       gross: order.totalCents,
       shipping: order.shippingCents,
       vat: deriveOrderVatCents(order, vatRatePercent),
-      stripe: order.stripeFeeCents > 0 ? order.stripeFeeCents : estimateStripeFeeCents(order.totalCents),
+      stripe: order.resolvedStripeFeeCents ??
+        (order.stripeFeeCents > 0 ? order.stripeFeeCents : estimateStripeFeeCents(order.totalCents)),
       leonardo: Math.round(order.totalCents * 0.1),
+      payments: 1,
+      tastingPayments: 0,
+      tastingGross: 0,
+      tastingVat: 0,
     })),
     ...monthlyVouchers.map((voucher) => ({
       at: new Date(voucher.paidAt),
       gross: voucher.totalCents,
       shipping: 0,
-      vat: tastingVatCents(voucher.totalCents),
-      stripe: estimateStripeFeeCents(voucher.totalCents),
+      vat: voucher.vatCents ?? tastingVatCents(voucher.totalCents),
+      stripe: voucher.stripeFeeCents ?? estimateStripeFeeCents(voucher.totalCents),
       leonardo: Math.round(voucher.totalCents * 0.1),
+      payments: 1,
+      tastingPayments: 1,
+      tastingGross: voucher.totalCents,
+      tastingVat: voucher.vatCents ?? tastingVatCents(voucher.totalCents),
     })),
   ];
 
@@ -94,8 +118,12 @@ export function computeDashboardFinance(args: {
   let vatCents = 0;
   let stripeCents = 0;
   let leonardoCents = 0;
+  let automaticGrossCents = 0;
+  let paidTransactions = 0;
 
   for (const [monthKey, rDb] of Object.entries(rangeDbTotals)) {
+    automaticGrossCents += rDb.gross;
+    paidTransactions += rDb.payments;
     const ov = overrides[monthKey] ?? {};
     const mDb = monthsDbTotals[monthKey];
     const hasOverrides =
@@ -136,5 +164,8 @@ export function computeDashboardFinance(args: {
     shippingCents,
     leonardoCents,
     netCents,
+    automaticGrossCents,
+    paidTransactions,
+    monthsDbTotals,
   };
 }

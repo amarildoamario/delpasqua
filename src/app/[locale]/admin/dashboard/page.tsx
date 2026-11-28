@@ -8,8 +8,8 @@ import { readCommercialFunnel } from "@/lib/server/commercialFunnel";
 import CommercialFunnelCard from "./CommercialFunnelCard";
 
 import { prisma } from "@/lib/server/prisma";
-import { paidVouchersInPeriod, readVoucherCheckouts, summarizeVoucherCheckouts } from "@/lib/server/voucherMetrics";
-import { computeDashboardFinance } from "@/lib/server/dashboardFinance";
+import { readVoucherCheckouts, summarizeVoucherCheckouts } from "@/lib/server/voucherMetrics";
+import { readFinanceLedger, summarizeFinanceLedger } from "@/lib/server/financeLedger";
 import { getAnalyticsCountryCode, summarizeTrafficGeography } from "@/lib/server/trafficGeography";
 
 import PageHeader from "@/app/[locale]/admin/_components/PageHeader";
@@ -677,16 +677,6 @@ export default async function AdminDashboard({
 
 
 
-  const revenueCountriesData = ordersAndRevenueByCountry.map((r) => ({
-
-    label: r.countryCode || "IT",
-
-    value: r._sum.totalCents ?? 0,
-
-  })).sort((a, b) => b.value - a.value);
-
-
-
   const netCountriesData = ordersAndRevenueByCountry.map((r) => {
 
     const revenue = r._sum.totalCents ?? 0;
@@ -707,21 +697,7 @@ export default async function AdminDashboard({
 
 
 
-  const aovCountriesData = ordersAndRevenueByCountry.map((r) => {
 
-    const revenue = r._sum.totalCents ?? 0;
-
-    const count = r._count.id ?? 0;
-
-    return {
-
-      label: r.countryCode || "IT",
-
-      value: count > 0 ? Math.round(revenue / count) : 0,
-
-    };
-
-  }).sort((a, b) => b.value - a.value);
 
 
 
@@ -750,61 +726,29 @@ export default async function AdminDashboard({
   // Load Store Settings, Monthly Orders/Vouchers and Leonardo Overrides
   const { startMonthDate, endMonthDate } = metricsMonthWindow(startISO, endISO);
   const voucherCheckouts = readVoucherCheckouts(prisma, startMonthDate, endMonthDate);
-  const [voucherRows, sales, storeSettings, overridesRow, revenueAgg, monthlyOrders] = await Promise.all([
+  const [voucherRows, sales, storeSettings, overridesRow, financeLedger] = await Promise.all([
     voucherCheckouts,
     readSalesMetrics(prisma, start, endExclusive, undefined, voucherCheckouts),
     getStoreSettings(),
     prisma.setting.findUnique({ where: { key: "leonardo_conti_data" } }),
-    prisma.order.aggregate({
-      where: {
-        createdAt: { gte: start, lt: endExclusive },
-        status: { in: [...PAID_LIKE] },
-        isTest: false,
-      },
-      _sum: { totalCents: true, stripeFeeCents: true, refundCents: true },
-    }),
-    prisma.order.findMany({
-      where: {
-        status: { in: [...PAID_LIKE] },
-        isTest: false,
-        createdAt: { gte: startMonthDate, lt: endMonthDate },
-      },
-      select: {
-        createdAt: true,
-        totalCents: true,
-        subtotalCents: true,
-        shippingCents: true,
-        vatCents: true,
-        stripeFeeCents: true,
-      },
-    }),
+    readFinanceLedger(prisma, { start: startMonthDate, endExclusive: endMonthDate }, voucherCheckouts),
   ]);
 
   const vouchers = summarizeVoucherCheckouts(voucherRows, start, endExclusive);
-  const monthlyVouchers = paidVouchersInPeriod(voucherRows, startMonthDate, endMonthDate);
   const conversion = salesConversion(sales.paidOrders, uniqueSessionsCount);
   const vatRatePercent = storeSettings.vatRatePercent;
   const overrides = overridesRow ? JSON.parse(overridesRow.value) : {};
 
-  // Final finance aggregates
-  const {
-    revenueCents,
-    stripeCents,
-    netCents,
-  } = computeDashboardFinance({
-    monthlyOrders,
-    monthlyVouchers,
-    overrides,
-    vatRatePercent,
-    start,
-    endExclusive,
-  });
-
+  const { economics, management, revenueByCountry } = summarizeFinanceLedger(
+    financeLedger, { start, endExclusive }, overrides, vatRatePercent,
+  );
+  const revenueCents = economics.grossPaymentsCents;
+  const aovCents = economics.averageTransactionCents;
+  const { netCents } = management;
   const paidCount = paidOrders + vouchers.paid.length;
-  const aovCents = paidCount > 0 ? Math.round(revenueCents / paidCount) : 0;
-
-  const feeRate = revenueCents > 0 ? stripeCents / revenueCents : 0;
-  const refundRate = revenueCents > 0 ? (revenueAgg._sum.refundCents ?? 0) / revenueCents : 0;
+  const feeRate = revenueCents > 0 && economics.fiscalBreakdown.paidStripeFeeCents !== null
+    ? economics.fiscalBreakdown.paidStripeFeeCents / revenueCents : null;
+  const refundRate = revenueCents > 0 ? economics.refundsInPeriodCents / revenueCents : 0;
 
   // ========= OPERATIVO (filtrato per periodo) =========
   const toShipInPeriod = await prisma.order.count({
@@ -982,7 +926,6 @@ export default async function AdminDashboard({
 
   void filteredOrdersCountriesData;
 
-  const filteredRevenueCountriesData = revenueCountriesData.filter(d => ALLOWED_COUNTRIES.includes(d.label) && d.value > 0);
 
 
 
@@ -1000,7 +943,6 @@ export default async function AdminDashboard({
 
   const filteredNetCountriesData = netCountriesData.filter(d => ALLOWED_COUNTRIES.includes(d.label) && d.value > 0);
 
-  const filteredAovCountriesData = aovCountriesData.filter(d => ALLOWED_COUNTRIES.includes(d.label) && d.value > 0);
 
   const filteredFeeRefundCountriesData = feeRefundCountriesData.filter(d => ALLOWED_COUNTRIES.includes(d.label) && d.value > 0);
 
@@ -1071,7 +1013,7 @@ export default async function AdminDashboard({
 
             <StatCard
 
-              title="Fatturato"
+              title="Incassi commerciali lordi"
 
               value={euro(revenueCents)}
 
@@ -1081,7 +1023,7 @@ export default async function AdminDashboard({
 
             />
 
-            <CountryBarChart title="Fatturato per Nazione" data={filteredRevenueCountriesData} valueFormatter={euro} />
+            <CountryBarChart title="Incassi per paese" data={revenueByCountry.map((row) => ({ label: row.country, value: row.revenueCents }))} valueFormatter={euro} />
 
           </div>
 
@@ -1338,15 +1280,15 @@ export default async function AdminDashboard({
 
             <StatCard
 
-              title="Fatturato (pagati)"
+              title="Incassi commerciali lordi"
 
               value={euro(revenueCents)}
 
-              tooltip="Somma lorda degli incassi per ordini pagati e voucher degustazione."
+              tooltip="Shop, preventivi, voucher e degustazioni per data di pagamento."
 
             />
 
-            <CountryBarChart title="Fatturato per Nazione" data={filteredRevenueCountriesData} valueFormatter={euro} />
+            <CountryBarChart title="Incassi per paese" data={revenueByCountry.map((row) => ({ label: row.country, value: row.revenueCents }))} valueFormatter={euro} />
 
           </div>
 
@@ -1354,17 +1296,17 @@ export default async function AdminDashboard({
 
             <StatCard
 
-              title="Netto stimato shop"
+              title="Netto stimato gestionale"
 
               value={euro(netCents)}
 
-              hint="fatturato − stripe − iva − spedizioni − leonardo"
+              hint={`Lordo gestionale: ${euro(management.revenueCents)}`}
 
               tooltip="Stima del ricavo netto trattenuto, calcolato come: fatturato lordo meno le commissioni Stripe, l'IVA, le spedizioni (GLS/manuali) e la quota Leonardo (10%). Allineato con la sezione Conti Leonardo."
 
             />
 
-            <CountryBarChart title="Netto per Nazione" data={filteredNetCountriesData} valueFormatter={euro} />
+            <CountryBarChart title="Incassi ordini meno commissioni e rimborsi per paese" data={filteredNetCountriesData} valueFormatter={euro} />
 
           </div>
 
@@ -1372,15 +1314,15 @@ export default async function AdminDashboard({
 
             <StatCard
 
-              title="Valore medio ordine"
+              title="Scontrino medio commerciale"
 
-              value={euro(aovCents)}
+              value={aovCents === null ? "—" : euro(aovCents)}
 
-              tooltip="Fatturato lordo diviso per il numero di ordini pagati. Rappresenta la spesa media dei clienti per ogni acquisto."
+              tooltip="Incassi commerciali lordi divisi per il numero di transazioni pagate."
 
             />
 
-            <CountryBarChart title="AOV per Nazione" data={filteredAovCountriesData} valueFormatter={euro} />
+            <CountryBarChart title="Scontrino medio per paese" data={revenueByCountry.map((row) => ({ label: row.country, value: Math.round(row.revenueCents / row.paidTransactions) }))} valueFormatter={euro} />
 
           </div>
 
@@ -1388,9 +1330,9 @@ export default async function AdminDashboard({
 
             <StatCard
 
-              title="Fee / Refund shop"
+              title="Commissioni / rimborsi registrati"
 
-              value={`${(feeRate * 100).toFixed(2)}% / ${(refundRate * 100).toFixed(2)}%`}
+              value={`${feeRate === null ? "—" : `${(feeRate * 100).toFixed(2)}%`} / ${(refundRate * 100).toFixed(2)}%`}
 
               tooltip="Rapporto percentuale tra le commissioni Stripe pagate e il fatturato lordo, unito alla quota percentuale dei rimborsi emessi."
 

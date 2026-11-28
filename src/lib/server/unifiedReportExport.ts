@@ -4,7 +4,7 @@ import { readCatalog } from "@/lib/server/catalog";
 import { closedCheckoutWhere } from "@/lib/server/checkoutMetrics";
 import { readCommerceInsights, type InsightEvent } from "@/lib/server/commerceInsights";
 import { readCustomerMetrics } from "@/lib/server/customerMetrics";
-import { computeDashboardFinance } from "@/lib/server/dashboardFinance";
+import { readFinanceLedger, summarizeFinanceLedger } from "@/lib/server/financeLedger";
 import { readDashboardTrend } from "@/lib/server/dashboardTrend";
 import {
   canonicalizeSitePath,
@@ -152,7 +152,7 @@ export async function buildUnifiedAdminReport(options: {
     checkoutCanceled,
     toShipInPeriod,
     shippedInPeriod,
-    monthlyOrders,
+    financeLedger,
     totalOrdersByCountry,
     ordersAndRevenueByCountry,
     topPurchasedProduct,
@@ -291,21 +291,7 @@ export async function buildUnifiedAdminReport(options: {
       select: { paidAt: true, shippedAt: true },
       take: 1000,
     }),
-    prisma.order.findMany({
-      where: {
-        status: { in: [...PAID_LIKE] },
-        isTest: false,
-        createdAt: { gte: startMonthDate, lt: endMonthDate },
-      },
-      select: {
-        createdAt: true,
-        totalCents: true,
-        subtotalCents: true,
-        shippingCents: true,
-        vatCents: true,
-        stripeFeeCents: true,
-      },
-    }),
+    readFinanceLedger(prisma, { start: startMonthDate, endExclusive: endMonthDate }, voucherCheckouts),
     prisma.order.groupBy
       ? prisma.order.groupBy({
           by: ["countryCode"],
@@ -397,7 +383,6 @@ export async function buildUnifiedAdminReport(options: {
 
   const vouchers = summarizeVoucherCheckouts(voucherRows, start, endExclusive);
   const paidVouchers = paidVouchersInPeriod(voucherRows, start, endExclusive);
-  const monthlyVouchers = paidVouchersInPeriod(voucherRows, startMonthDate, endMonthDate);
 
   const mostPurchasedProductTitle = topPurchasedProduct[0]?.title ?? "—";
   const mostPurchasedProductQty = Number(topPurchasedProduct[0]?.qty ?? 0);
@@ -560,17 +545,6 @@ export async function buildUnifiedAdminReport(options: {
   const prodFunnelByKey = new Map(insights.productFunnel.map((r) => [r.productKey, r]));
   const varFunnelByKey = new Map(insights.variantFunnel.map((r) => [`${r.productKey}::${r.variantKey}`, r]));
 
-  const reconciliation = runV7ConsistencyChecks({
-    economics: sales.economics,
-    daily: insights.daily,
-    insightsDaily: insights.daily,
-    checkoutCohort: insights.checkoutCohort,
-    acquisition: insights.acquisition,
-    sessionFunnel: insights.sessionFunnel,
-    orderAttribution: insights.orderAttribution,
-    checkedAt: periodMeta.observedThrough,
-  });
-
   const unavailableMetrics = [
     ...(sales.economics.contributionMargin.actualMarginCents === null
       ? ["contributionMargin.actual (COGS reale non registrato a database; esposta solo stima ipotetica 60% sui beni)"]
@@ -651,17 +625,26 @@ export async function buildUnifiedAdminReport(options: {
     .sort((a, b) => b.revenueCents - a.revenueCents);
 
   const overrides = overridesRow ? JSON.parse(overridesRow.value) : {};
-  const { revenueCents, netCents } = computeDashboardFinance({
-    monthlyOrders,
-    monthlyVouchers,
-    overrides,
-    vatRatePercent: storeSettings.vatRatePercent,
-    start,
-    endExclusive,
-  });
-
+  const finance = summarizeFinanceLedger(financeLedger, { start, endExclusive }, overrides, storeSettings.vatRatePercent);
+  const { economics, management } = finance;
+  const revenueCents = economics.grossPaymentsCents;
+  const aovCents = economics.averageTransactionCents ?? 0;
+  const netCents = management.netCents;
   const dashboardPaidOrders = createdPaidOrdersCount + vouchers.paid.length;
-  const aovCents = dashboardPaidOrders > 0 ? Math.round(revenueCents / dashboardPaidOrders) : 0;
+  const unpaidCheckoutAttemptsCents = insights.checkoutCohort.amountsCents.started - insights.checkoutCohort.amountsCents.paid;
+  const uniqueUnconvertedOpportunityCents = insights.checkoutCohort.opportunities.closedUnpaidCents;
+
+  const reconciliation = runV7ConsistencyChecks({
+    economics: sales.economics,
+    daily: insights.daily,
+    insightsDaily: insights.daily,
+    checkoutCohort: insights.checkoutCohort,
+    acquisition: insights.acquisition,
+    sessionFunnel: insights.sessionFunnel,
+    orderAttribution: insights.orderAttribution,
+    financial: { ...finance, revenueCents, aovCents },
+    checkedAt: periodMeta.observedThrough,
+  });
 
   const fulfillmentSamples = shippedInPeriod.filter(
     (o): o is { paidAt: Date; shippedAt: Date } => o.paidAt !== null && o.shippedAt !== null,
@@ -694,7 +677,21 @@ export async function buildUnifiedAdminReport(options: {
     },
 
     insights,
-    economics: sales.economics,
+    economics,
+    finance: {
+      commercialDaily: finance.daily,
+      commercialRevenueByCountry: finance.revenueByCountry,
+      leonardo: {
+        automaticGrossCents: management.automaticGrossCents,
+        automaticPayments: management.paidTransactions,
+        managementGrossCents: management.revenueCents,
+        managementAovCents: finance.managementAovCents,
+        grossAdjustmentCents: management.revenueCents - management.automaticGrossCents,
+        legacyGrossCents: finance.legacyGrossCents,
+        legacyPaidOrders: finance.legacyPaidOrders,
+        unresolvedTastingPayments: finance.unresolvedTastingPayments,
+      },
+    },
     reconciliation,
     dataQuality: {
       schemaVersion: METRICS_SCHEMA_VERSION_V7,
@@ -738,6 +735,7 @@ export async function buildUnifiedAdminReport(options: {
         quoteOrderPolicy: "included_in_commercial_totals_and_separated_in_quotePaidOrders",
       },
       salesSource: "Order.paidAt + TastingVoucher.paidAt",
+      financeSource: "Order.paidAt + TastingVoucher.paidAt + StripeWebhookEvent (pagamenti diretti)",
       conversionDenominator: "uniqueSessions",
     },
 
@@ -868,6 +866,7 @@ export async function buildUnifiedAdminReport(options: {
       revenueCents,
       netEstimatedCents: netCents,
       aovCents,
+      commercialPaidTransactions: economics.paidTransactions,
       totalOrders: totalOrdersCount + vouchers.paid.length,
       dashboardPaidOrders,
       pendingOrders,
@@ -922,26 +921,31 @@ export async function buildUnifiedAdminReport(options: {
     },
 
     commercial: {
-      realizedRevenueEur: sales.economics.grossPaymentsEur,
-      realizedAovEur: sales.economics.averageTransactionEur,
-      grossPaymentsCents: sales.economics.grossPaymentsCents,
-      grossPaymentsEur: sales.economics.grossPaymentsEur,
-      refundsInPeriodCents: sales.economics.refundsInPeriodCents,
-      refundsInPeriodEur: sales.economics.refundsInPeriodEur,
-      cohortRefundsCents: sales.economics.cohortRefundsCents,
-      cohortRefundsEur: sales.economics.cohortRefundsEur,
-      netCashCents: sales.economics.netCashCents,
-      netCashEur: sales.economics.netCashEur,
-      revenueByChannel: sales.economics.revenueByChannel,
-      storefrontAovEur: sales.economics.revenueByChannelMap.storefront.averageTransactionEur,
-      quoteAovEur: sales.economics.revenueByChannelMap.quote.averageTransactionEur,
-      voucherAovEur: sales.economics.revenueByChannelMap.voucher.averageTransactionEur,
-      tastingAovEur: sales.economics.revenueByChannelMap.tasting.averageTransactionEur,
+      paidTransactions: economics.paidTransactions,
+      realizedRevenueEur: economics.grossPaymentsEur,
+      realizedAovEur: economics.averageTransactionEur,
+      grossPaymentsCents: economics.grossPaymentsCents,
+      grossPaymentsEur: economics.grossPaymentsEur,
+      refundsInPeriodCents: economics.refundsInPeriodCents,
+      refundsInPeriodEur: economics.refundsInPeriodEur,
+      cohortRefundsCents: economics.cohortRefundsCents,
+      cohortRefundsEur: economics.cohortRefundsEur,
+      netCashCents: economics.netCashCents,
+      netCashEur: economics.netCashEur,
+      revenueByChannel: economics.revenueByChannel,
+      storefrontAovEur: economics.revenueByChannelMap.storefront.averageTransactionEur,
+      quoteAovEur: economics.revenueByChannelMap.quote.averageTransactionEur,
+      voucherAovEur: economics.revenueByChannelMap.voucher.averageTransactionEur,
+      tastingAovEur: economics.revenueByChannelMap.tasting.averageTransactionEur,
       storefrontPaidOrders: sales.storefrontPaidOrders,
       quotePaidOrders: sales.quotePaidOrders,
       voucherPaidOrders: sales.voucherPaidOrders,
       potentialCheckoutRevenueEur: sales.potentialCheckoutRevenueEur,
       lostCheckoutRevenueEur: sales.lostCheckoutRevenueEur,
+      unpaidCheckoutAttemptsCents,
+      unpaidCheckoutAttemptsEur: unpaidCheckoutAttemptsCents / 100,
+      uniqueUnconvertedOpportunityCents,
+      uniqueUnconvertedOpportunityEur: uniqueUnconvertedOpportunityCents / 100,
       closedUnpaidCheckoutValueEur: insights.checkoutCohort.amountsEur.definitiveClosedUnpaid,
       openCheckoutValueEur: +(
         (insights.checkoutCohort.amountsCents.openPending + insights.checkoutCohort.amountsCents.canceledReturnOpen) /
@@ -978,7 +982,7 @@ export async function buildUnifiedAdminReport(options: {
       historicalFirstTimeRevenueEur: historicalRetention.historicalFirstTimeRevenueEur,
       netGoodsRevenueEur: sales.netGoodsRevenueEur,
       estimatedContributionMarginEur: sales.estimatedContributionMarginEur,
-      contributionMargin: sales.economics.contributionMargin,
+      contributionMargin: economics.contributionMargin,
     },
     paidTastingVouchers: paidVouchers.map(({ proposalId, tastingTitle, paidAt, totalCents }) => ({
       proposalId,
@@ -1135,12 +1139,12 @@ export async function buildUnifiedAdminReport(options: {
       "kpis.paidOrders":
         "Ordini commerciali con paidAt nel periodo (storefront + preventivi + voucher); ogni ordine conta una volta, indipendentemente da cookie, cartId e pagina di ritorno. I rimborsi successivi non cancellano il pagamento storico.",
       "kpis.dashboardPaidOrders":
-        "Ordini creati nel periodo (Order.createdAt) in stato pagato/evaso/rimborsato + voucher pagati nel periodo; coorte usata per kpis.revenueCents e kpis.aovCents della vista Dashboard.",
+        "Ordini creati nel periodo (Order.createdAt) in stato pagato/evaso/rimborsato + voucher pagati nel periodo; indicatore operativo storico.",
       "kpis.revenueCents":
-        "Fatturato gestionale della Dashboard in centesimi (computeDashboardFinance, inclusi voucher ed eventuali rettifiche Conti Leonardo).",
+        "Incassi commerciali lordi in centesimi per data di pagamento, pari a economics.grossPaymentsCents.",
       "kpis.netEstimatedCents":
         "Stima netta gestionale della Dashboard in centesimi al netto di IVA, commissioni Stripe e costi mensili (computeDashboardFinance).",
-      "kpis.aovCents": "Scontrino medio gestionale della Dashboard in centesimi (kpis.revenueCents / kpis.dashboardPaidOrders).",
+      "kpis.aovCents": "Incassi commerciali lordi / kpis.commercialPaidTransactions, arrotondato al centesimo. Zero senza pagamenti.",
       "kpis.toShip": "Ordini creati nel periodo in stato PAGATO o IN_PREPARAZIONE non ancora spediti.",
       "kpis.shipped": "Ordini creati nel periodo in stato SPEDITO o CONSEGNATO.",
       "kpis.avgFulfillmentHours": "Tempo medio in ore tra Order.paidAt e Order.shippedAt sugli ordini spediti del periodo.",
@@ -1151,6 +1155,15 @@ export async function buildUnifiedAdminReport(options: {
       "commercial.realizedRevenueEur": "Fatturato complessivo incassato da ordini commerciali pagati nel periodo (in Euro).",
       "commercial.realizedAovEur": "Scontrino medio degli ordini pagati nel periodo (realizedRevenueEur / paidOrders).",
       "commercial.potentialCheckoutRevenueEur": "Valore totale degli ordini commerciali iniziati nel periodo.",
+      "finance.leonardo.managementGrossCents": "Lordo gestionale dopo le rettifiche mensili, ripartite per quota di lordo automatico nel periodo.",
+      "finance.leonardo.managementAovCents": "Lordo gestionale / registrazioni automatiche del periodo, inclusi ordini storici con stato pagato e senza data di pagamento.",
+      "finance.commercialDaily": "Incassi per giorno di pagamento in Europe/Rome. La serie insights.daily conserva la coorte analitica.",
+      "finance.commercialRevenueByCountry": "Incassi per paese dell'ordine e data di pagamento. ND indica un paese assente, inclusi voucher e degustazioni.",
+      "economics.fiscalBreakdown": "IVA, spedizione e sconto beni dagli importi registrati sull'ordine. IVA voucher e degustazioni da Stripe o snapshot webhook. Commissioni effettive dal saldo Stripe in EUR o dall'ordine, se registrate. Zero indica un valore disponibile pari a zero, null indica copertura incompleta o assenza di transazioni applicabili.",
+      "economics.refundsInPeriodCents": "Rimborsi registrati sugli ordini per refundedAt, anche per ordini pagati in precedenza. La copertura attuale riguarda shop e preventivi.",
+      "checkoutCohort.amountsEur.paid": "Pagamenti osservati entro la fine del periodo per checkout avviati nel periodo. Gli incassi commerciali seguono la data di pagamento.",
+      "commercial.unpaidCheckoutAttemptsEur": "Somma dei tentativi Stripe avviati nel periodo e non pagati alla chiusura, aperti e chiusi.",
+      "commercial.uniqueUnconvertedOpportunityEur": "Valore delle opportunità chiuse senza pagamento nella coorte, deduplicate per preventivo, proposta voucher o tentativo in assenza di un identificatore comune.",
       "commercial.lostCheckoutRevenueEur": "Valore totale dei checkout iniziati nel periodo ma rimasti non pagati.",
       "commercial.potentialCartRevenueEur":
         "Somma prezzi registrati × quantità aggiunte nel periodo; null se mancano prezzi. Include successive rimozioni e aggiunte ripetute.",

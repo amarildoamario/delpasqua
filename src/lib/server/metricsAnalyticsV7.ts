@@ -5,6 +5,7 @@ import {
   type CommercialTransaction,
 } from "./commercialTransactions";
 import { SITE_LAUNCH_DATE } from "./metricsAnalyticsV6";
+import type { summarizeFinanceLedger } from "./financeLedger";
 
 export const METRICS_SCHEMA_VERSION_V7 = "metrics-export-v7" as const;
 export const METRICS_LEGACY_ALIAS_V6 = "metrics-export-v6" as const;
@@ -80,6 +81,7 @@ export type V7ConsistencyInput = {
     ordersWithDevice: number;
     unknownDeviceOrders: number;
   };
+  financial?: ReturnType<typeof summarizeFinanceLedger> & { revenueCents: number; aovCents: number };
   checkedAt?: string;
 };
 
@@ -238,6 +240,41 @@ export function runV7ConsistencyChecks(input: V7ConsistencyInput): V7Reconciliat
       "match",
       aliasDailyMatches ? "match" : "mismatch",
     );
+  }
+
+  const finance = input.financial;
+  if (finance) {
+    const commercial = finance.economics;
+    const gross = commercial.grossPaymentsCents;
+    const count = commercial.paidTransactions;
+    const average = count ? Math.round(gross / count) : 0;
+    push("finance.dashboard_gross", "revenue", "Incassi commerciali della dashboard", gross, finance.revenueCents);
+    push("finance.commercial_average", "revenue", "Scontrino medio commerciale in centesimi", average, finance.aovCents);
+    push("finance.average_alias", "alias", "Scontrino medio in euro e centesimi",
+      average, Math.round((commercial.averageTransactionEur ?? 0) * 100));
+    const directTasting = commercial.revenueByChannelMap.tasting;
+    push("finance.sales_gross", "revenue", "Incassi shop, preventivi e voucher nella fonte vendite",
+      economics.grossPaymentsCents - economics.revenueByChannelMap.tasting.grossRevenueCents,
+      gross - directTasting.grossRevenueCents);
+    push("finance.sales_count", "revenue", "Transazioni shop, preventivi e voucher nella fonte vendite",
+      economics.paidTransactions - economics.revenueByChannelMap.tasting.paidTransactions,
+      count - directTasting.paidTransactions);
+
+    for (const [key, label, rows] of [
+      ["channels", "canali", commercial.revenueByChannel.map((row) => ({ ...row, revenueCents: row.grossRevenueCents }))],
+      ["daily", "giorni di pagamento", finance.daily],
+      ["countries", "paesi (incluso ND)", finance.revenueByCountry],
+    ] as const) {
+      push(`finance.gross_by_${key}`, "revenue", `Incassi commerciali per ${label}`, gross,
+        rows.reduce((sum, row) => sum + row.revenueCents, 0));
+      push(`finance.count_by_${key}`, "revenue", `Transazioni pagate per ${label}`, count,
+        rows.reduce((sum, row) => sum + row.paidTransactions, 0));
+    }
+    push("finance.leonardo_automatic_gross", "revenue", "Lordo automatico Conti Leonardo inclusi gli ordini storici senza data di pagamento",
+      gross + finance.legacyGrossCents, finance.management.automaticGrossCents);
+    push("finance.leonardo_automatic_count", "revenue", "Registrazioni automatiche Conti Leonardo incluse quelle storiche",
+      count + finance.legacyPaidOrders, finance.management.paidTransactions);
+    push("finance.tasting_payment_coverage", "revenue", "Pagamenti degustazione con importo da verificare", 0, finance.unresolvedTastingPayments);
   }
 
   const failedChecks = checks.filter((c) => !c.passed).map((c) => c.id);

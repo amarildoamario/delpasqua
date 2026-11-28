@@ -161,7 +161,7 @@ test("metrics count shop and voucher payments without browser purchase events or
       ];
     } },
     stripeWebhookEvent: { findMany: async () => [
-      { sessionId: "cs_live_tasting_paid", type: "checkout.session.completed", created: Date.parse("2026-11-08T10:05:00Z") / 1000, paymentIntentId: "pi_tasting" },
+      { sessionId: "cs_live_tasting_paid", type: "checkout.session.completed", created: Date.parse("2026-11-08T10:05:00Z") / 1000, paymentIntentId: "pi_tasting", payloadSnippet: '{"paymentStatus":"paid","currency":"eur","amountTotal":4000,"amountTax":364}' },
       { sessionId: "cs_live_tasting_expired", type: "checkout.session.expired", created: Date.parse("2026-11-08T10:30:00Z") / 1000, paymentIntentId: null },
       { sessionId: "cs_live_tasting_pending", type: "checkout.session.completed", created: Date.parse("2026-11-08T10:05:00Z") / 1000, paymentIntentId: "pi_pending", payloadSnippet: '{"paymentStatus":"unpaid"}' },
       { sessionId: "cs_live_tasting_failed", type: "checkout.session.completed", created: Date.parse("2026-11-08T10:05:00Z") / 1000, paymentIntentId: "pi_failed" },
@@ -184,10 +184,11 @@ test("metrics count shop and voucher payments without browser purchase events or
     assert.equal(report.meta.legacyVersionAlias, "metrics-export-v6");
     assert.equal(report.meta.salesSource, "Order.paidAt + TastingVoucher.paidAt");
     assert.equal(report.meta.conversionDenominator, "uniqueSessions");
-    assert.equal(report.economics.grossPaymentsEur, 130);
-    assert.equal(report.economics.paidTransactions, 3);
+    assert.equal(report.economics.grossPaymentsEur, 170);
+    assert.equal(report.economics.paidTransactions, 4);
     assert.equal(report.economics.revenueByChannelMap.storefront.grossRevenueEur, 60);
     assert.equal(report.economics.revenueByChannelMap.voucher.grossRevenueEur, 70);
+    assert.equal(report.economics.revenueByChannelMap.tasting.grossRevenueEur, 40);
     assert.equal(report.reconciliation.status, "ok", `failed checks: ${report.reconciliation.failedChecks.join(", ")}`);
     assert.equal(report.kpis.paidOrders, 3);
     assert.equal(report.kpis.storefrontPaidOrders, 2);
@@ -221,8 +222,13 @@ test("metrics count shop and voucher payments without browser purchase events or
     assert.equal(report.funnel.unpaidCheckouts, 1);
     assert.equal(report.funnel.avgPaymentMs, 215_000);
     assert.equal(report.funnel.sessionAddToCartRate, 0.5, "orphan add events cannot inflate measured-session rates");
-    assert.equal(report.commercial.realizedRevenueEur, 130);
-    assert.equal(report.commercial.realizedAovEur, 43.33);
+    assert.equal(report.commercial.realizedRevenueEur, 170);
+    assert.equal(report.commercial.realizedAovEur, 42.50);
+    assert.equal(report.kpis.revenueCents, 17000);
+    assert.equal(report.kpis.aovCents, 4250);
+    assert.equal(report.kpis.commercialPaidTransactions, 4);
+    assert.equal(report.finance.leonardo.automaticGrossCents, 17000);
+    assert.equal(report.finance.commercialRevenueByCountry[0].revenueCents, 17000);
     assert.equal(report.commercial.lostCheckoutRevenueEur, 30);
     assert.equal(report.commercial.potentialCartRevenueEur, 62);
     assert.equal(report.commercial.avgCartValueEur, 62);
@@ -289,6 +295,8 @@ test("metrics count shop and voucher payments without browser purchase events or
     assert.equal(activity?.rows.reduce((sum, row) => sum + row.orders, 0), 3);
     assert.equal(kpis.get("Valore Lordo Aggiunte Carrello"), new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format(report.commercial.potentialCartRevenueEur));
     assert.equal(kpis.get("Litri Richiesti a Carrello"), "2.8 L");
-    assert.equal(kpis.get("Valore Checkout Chiusi Non Pagati"), new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format(30));
+    const formatEur = new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR" }).format;
+    assert.equal(kpis.get("Tentativi di checkout non pagati"), formatEur(report.commercial.unpaidCheckoutAttemptsEur));
+    assert.equal(kpis.get("Opportunità uniche chiuse senza pagamento"), formatEur(report.commercial.uniqueUnconvertedOpportunityEur));
   } finally { globalState.prismaPostgres = previous; }
 });
