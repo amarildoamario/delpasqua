@@ -5,10 +5,48 @@ test("metrics count shop and voucher payments without browser purchase events or
   let orderReads = 0;
   const findMany = async (args: unknown) => {
     orderReads++;
-    const query = args as { where: { isTest: boolean; OR?: unknown[]; paidAt?: { gte: Date; lt: Date } }; select: { events?: unknown; fullName?: unknown; items?: unknown } };
+    const query = args as {
+      where: { isTest: boolean; OR?: unknown[]; paidAt?: { gte: Date; lt: Date } };
+      select: {
+        events?: unknown;
+        fullName?: unknown;
+        items?: unknown;
+        shippedAt?: unknown;
+        subtotalCents?: unknown;
+        orderNumber?: unknown;
+        createdAt?: unknown;
+      };
+    };
     assert.equal(query.where.isTest, false);
-    const fixture = { isTest: false, createdAt: new Date("2026-11-08T10:00:00Z"), paidAt: new Date("2026-11-08T10:05:00Z"), userAgent: "Mozilla/5.0 Chrome/142", totalCents: 3000, email: "buyer@example.com", stripeCheckoutSessionId: null, events: [], items: [{ productId: "vino" }, { productId: "tartufo" }] };
+    const fixture = {
+      isTest: false,
+      createdAt: new Date("2026-11-08T10:00:00Z"),
+      paidAt: new Date("2026-11-08T10:05:00Z"),
+      shippedAt: new Date("2026-11-08T14:05:00Z"),
+      status: "SPEDITO",
+      orderNumber: "ORD-1",
+      userAgent: "Mozilla/5.0 Chrome/142",
+      totalCents: 3000,
+      subtotalCents: 2500,
+      shippingCents: 500,
+      vatCents: 115,
+      stripeFeeCents: 75,
+      email: "buyer@example.com",
+      stripeCheckoutSessionId: null,
+      events: [],
+      items: [{ productId: "vino" }, { productId: "tartufo" }],
+    };
     if (query.select.fullName) return [];
+    if (query.select.shippedAt) return [{ paidAt: fixture.paidAt, shippedAt: fixture.shippedAt }];
+    if (query.select.subtotalCents && !query.select.items) return [
+      { ...fixture, id: "paid-without-return-1" },
+      { ...fixture, id: "paid-without-return-2" },
+    ];
+    if (query.select.orderNumber) return [
+      { ...fixture, id: "paid-without-return-1" },
+      { ...fixture, id: "paid-without-return-2" },
+    ];
+    if (query.select.createdAt && Object.keys(query.select).length === 1) return [];
     if (query.select.events && !query.select.items) return [
       { ...fixture, id: "paid-without-return-1" },
       { ...fixture, id: "paid-without-return-2" },
@@ -53,9 +91,36 @@ test("metrics count shop and voucher payments without browser purchase events or
   const globalState = globalThis as unknown as { prismaPostgres?: unknown };
   const previous = globalState.prismaPostgres;
   const cartEvents = [
-    { productKey: "vino", variantKey: "1lt", cartId: "cart-1", data: { qty: 2, unitPriceCents: 2000 } },
-    { productKey: "evo-latta", variantKey: "750ml", cartId: "cart-1", data: { qty: 1, unitPriceCents: 2200 } },
+    {
+      type: "add_to_cart",
+      createdAt: new Date("2026-11-08T10:01:00Z"),
+      visitorId: "same-visitor",
+      sessionId: "session-1",
+      cartId: "cart-1",
+      orderId: null,
+      path: "/shop/vino",
+      productKey: "vino",
+      variantKey: "1lt",
+      referrer: null,
+      userAgent: null,
+      data: { qty: 2, unitPriceCents: 2000 },
+    },
+    {
+      type: "add_to_cart",
+      createdAt: new Date("2026-11-08T10:02:00Z"),
+      visitorId: "same-visitor",
+      sessionId: "session-1",
+      cartId: "cart-1",
+      orderId: null,
+      path: "/shop/evo-latta",
+      productKey: "evo-latta",
+      variantKey: "750ml",
+      referrer: null,
+      userAgent: null,
+      data: { qty: 1, unitPriceCents: 2200 },
+    },
   ];
+  let analyticsFindManyCalls = 0;
   globalState.prismaPostgres = {
     order: { findMany, count: async () => 3 },
     tastingVoucherCheckout: { findMany: async (args: unknown) => {
@@ -73,8 +138,14 @@ test("metrics count shop and voucher payments without browser purchase events or
       }];
     } },
     analyticsEvent: { count, groupBy, findMany: async (args: unknown) => {
+      analyticsFindManyCalls++;
       const query = args as { where: { type: unknown } };
-      return query.where.type === "add_to_cart" ? cartEvents : [];
+      if (query.where.type === "add_to_cart") return cartEvents;
+      if (typeof query.where.type === "object" && query.where.type !== null && "in" in query.where.type) {
+        const types = (query.where.type as { in: string[] }).in;
+        return types.includes("add_to_cart") ? cartEvents : [];
+      }
+      return [];
     } },
     contactMessage: { count: async () => 5 },
     tastingBooking: { count: async () => 2, findMany: async (args: unknown) => {
@@ -97,6 +168,7 @@ test("metrics count shop and voucher payments without browser purchase events or
       { sessionId: "cs_live_tasting_failed", type: "checkout.session.async_payment_failed", created: Date.parse("2026-11-08T10:08:00Z") / 1000, paymentIntentId: "pi_failed" },
     ] },
     adminSession: { findFirst: async () => ({ id: "admin", createdAt: new Date(), rotatedAt: new Date() }) },
+    setting: { findMany: async () => [], findUnique: async () => null },
   };
   try {
     const { GET } = await import("../../app/[locale]/admin/metrics/export/route");
@@ -166,7 +238,34 @@ test("metrics count shop and voucher payments without browser purchase events or
     assert.equal(report.leadsAndDirectSales.tastingBookingsCount, 2);
     assert.equal(report.top.productCartToDetail[0].adds, 1);
     assert.equal(report.top.pages[0].avgDurationMsProductNormalized, 1900, "Normalized page durations must weight every leave, not every variant equally");
-    assert.equal(orderReads, 3);
+    assert.equal(analyticsFindManyCalls, 1, "Period analytics events must be fetched once without duplication");
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.period, { start: "2026-11-08", end: "2026-11-08" });
+    assert.equal(report.kpis.totalSessions, report.kpis.uniqueSessions);
+    assert.equal(report.kpis.salesConversion, report.kpis.conversionAnalytics);
+    assert.equal(report.metrics.paidOrdersToObservedSessionsRatio.countingEntity, "order_over_session");
+    assert.equal(report.metrics.sessionPurchaseRate.countingEntity, "session");
+    assert.equal(report.kpis.shipped, 1);
+    assert.equal(report.kpis.avgFulfillmentHours, 4);
+    assert(Array.isArray(report.dailyTrend));
+    assert(Array.isArray(report.topProducts));
+    assert(Array.isArray(report.breakdowns.visitorsByCountry));
+
+    // Verify /api/admin/report/dashboard.json returns the exact same unified JSON payload
+    const { GET: getDashboardReport } = await import("../../app/api/admin/report/dashboard.json/route");
+    const dashboardUrl = "https://delpasqua.com/api/admin/report/dashboard.json?start=2026-11-08&end=2026-11-08";
+    const dashboardResponse = await getDashboardReport(
+      new Request(dashboardUrl, { headers: { cookie: "admin_session=metrics-test-token" } }),
+    );
+    assert.equal(dashboardResponse.status, 200);
+    const dashboardReport = await dashboardResponse.json();
+    const stripTimestamps = (value: Record<string, unknown>) => ({
+      ...value,
+      meta: { ...(value.meta as Record<string, unknown>), generatedAt: "<ts>", period: { ...((value.meta as { period: Record<string, unknown> }).period), observedThrough: "<ts>" } },
+      dataQuality: { ...(value.dataQuality as Record<string, unknown>), updatedAt: "<ts>", observedPeriod: { ...((value.dataQuality as { observedPeriod: Record<string, unknown> }).observedPeriod), observedThrough: "<ts>" } },
+      reconciliation: { ...(value.reconciliation as Record<string, unknown>), checkedAt: "<ts>" },
+    });
+    assert.deepEqual(stripTimestamps(dashboardReport), stripTimestamps(report), "Dashboard export and metrics export must return the exact same complete JSON");
     // Render the same fixtures through the server page and compare KPI props.
     const { default: MetricsPage } = await import("../../app/[locale]/admin/metrics/page");
     const tree = await MetricsPage({ searchParams: Promise.resolve({ start: "2026-11-08", end: "2026-11-08" }) });
