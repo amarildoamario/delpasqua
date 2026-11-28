@@ -27,6 +27,9 @@ export type ProductCardProduct = {
   subtitle: string
   badge?: string
   merchBadge?: string | null
+  discountBadge?: string | null
+  perLiterHint?: string | null
+  compareAtPriceCents?: number
   secondaryBadge?: string
   imageSrc: string
   imageAlt: string
@@ -421,14 +424,26 @@ export default function ProductCard({
               <span className="text-[9px] font-semibold tracking-[0.1em] text-[#9c8f82] uppercase leading-none">
                 {product.priceCaption || text.from}
               </span>
-              <div className="mt-1 flex items-baseline gap-1">
+              <div className="mt-1 flex items-baseline gap-1.5 flex-wrap">
                 <span className="font-sans text-[1.15rem] font-bold tracking-tight text-[#1f1a17]">
                   {product.priceLabel || formatStorefrontPrice(0, locale)}
                 </span>
+                {typeof product.compareAtPriceCents === "number" &&
+                  typeof product.priceCents === "number" &&
+                  product.compareAtPriceCents > product.priceCents && (
+                    <span className="text-[11px] font-medium text-[#9c8f82] line-through">
+                      {formatStorefrontPrice(product.compareAtPriceCents, locale)}
+                    </span>
+                  )}
                 <span className="text-[9px] font-medium text-[#8a7c6e]">
                   {text.vat}
                 </span>
               </div>
+              {product.perLiterHint && (
+                <span className="mt-0.5 inline-flex w-fit items-center rounded-[3px] bg-[#FDF2EF] px-1.5 py-0.5 text-[10px] font-bold tracking-tight text-[#8F2D20]">
+                  {product.perLiterHint}
+                </span>
+              )}
             </div>
 
             {/* Aggiungi al Carrello */}
@@ -518,11 +533,18 @@ function CardInner({
           ) : (
             <div />
           )}
-          {translatedMerchBadge ? (
-            <div className="rounded-[4px] border border-[#ddd7ce] bg-white/92 px-2 py-[3px] text-[9px] font-bold tracking-[0.08em] text-[#1f1a17] uppercase shadow-sm backdrop-blur-sm">
-              {translatedMerchBadge}
-            </div>
-          ) : null}
+          <div className="flex flex-col items-end gap-1">
+            {translatedMerchBadge ? (
+              <div className="rounded-[4px] border border-[#ddd7ce] bg-white/92 px-2 py-[3px] text-[9px] font-bold tracking-[0.08em] text-[#1f1a17] uppercase shadow-sm backdrop-blur-sm">
+                {translatedMerchBadge}
+              </div>
+            ) : null}
+            {product.discountBadge ? (
+              <div className="rounded-[4px] bg-[#9E3B2E] px-2.5 py-1 text-[10px] font-extrabold tracking-[0.07em] text-white uppercase shadow-sm">
+                {product.discountBadge}
+              </div>
+            ) : null}
+          </div>
         </div>
 
         {/* Favorite button */}

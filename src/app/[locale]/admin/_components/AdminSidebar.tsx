@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -152,11 +152,18 @@ export default function AdminSidebar({
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const previousPathname = useRef(pathname);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setMobileOpen(false);
+    const adminPanel = document.querySelector<HTMLElement>(".admin-panel");
+    if (adminPanel && adminPanel.scrollTop !== 0) {
+      adminPanel.scrollTop = 0;
+    }
+    if (window.scrollY !== 0) {
+      window.scrollTo({ top: 0 });
+    }
     if (previousPathname.current === pathname) return;
     previousPathname.current = pathname;
-    if (!window.matchMedia("(min-width: 64rem)").matches && !window.location.hash) {
+    if (!window.location.hash) {
       document.getElementById("admin-content")?.scrollTo({ top: 0 });
     }
   }, [pathname]);

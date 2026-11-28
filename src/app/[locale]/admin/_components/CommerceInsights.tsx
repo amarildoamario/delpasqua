@@ -1,6 +1,7 @@
 import InfoTooltip from "./InfoTooltip";
 import ActivityHistogram from "./ActivityHistogram";
 import BlogCardMetrics from "./BlogCardMetrics";
+import LargeCanPricingMetrics from "./LargeCanPricingMetrics";
 import Kpi, { KPI_VALUE_CLASS } from "./Kpi";
 import Link from "next/link";
 import type { readCommerceInsights } from "@/lib/server/commerceInsights";
@@ -272,6 +273,7 @@ export default function CommerceInsights({ insights, customers, activity, activi
         </section>
       ) : null}
       <BlogCardMetrics report={insights.blogProductCards} />
+      <LargeCanPricingMetrics report={insights.largeCanPricing} />
       <section id="funnel-carrelli" aria-labelledby="funnel-carrelli-title" className={`cart-funnel-container min-w-0 scroll-mt-6 rounded-[5px] border border-neutral-200 bg-white p-3 sm:p-4`}>
         <h3 id="funnel-carrelli-title" className="flex items-center gap-1 text-xs font-bold sm:text-sm">Funnel carrelli<InfoTooltip label="Funnel carrelli" description="Segue i carrelli che hanno ricevuto almeno un'aggiunta nel periodo selezionato. Il clic indica che qualcuno ha premuto il pulsante per andare in cassa. È possibile farlo anche senza visualizzare il carrello." /></h3>
         <div className="mt-2.5 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-3 xl:grid-cols-5">

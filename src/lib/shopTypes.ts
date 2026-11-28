@@ -4,6 +4,7 @@ export type ProductVariant = {
   id: string;
   label: string;
   priceCents: number; // IVA ESCLUSA
+  compareAtPriceCents?: number;
 
   // ✅ aggiunti (sono presenti nel products.json)
   cartAliases?: Array<{ productId: string; variantId: string }>;

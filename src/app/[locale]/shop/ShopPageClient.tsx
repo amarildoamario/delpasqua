@@ -11,6 +11,14 @@ import { Link } from "@/i18n/routing";
 import { translateVariantLabel, translateVariantTitle, getCleanSize } from "@/lib/productSlugs";
 import { formatStorefrontPrice } from "@/lib/money";
 import { SHIPPING_RULES } from "@/lib/shippingConfig";
+import {
+  formatFromPerLiterHint,
+  formatPricePerLiter,
+  formatUpToDiscountBadge,
+  getVariantDiscountInfo,
+  getVariantPricePerLiterCents,
+  summarizeProductVolumeOffer,
+} from "@/lib/variantPricing";
 
 const hasTranslation = (t: { has?: (key: string) => boolean }, key: string) =>
   typeof t.has === "function" && t.has(key);
@@ -29,6 +37,7 @@ type ApiProduct = {
     id?: string;
     label?: string | null;
     priceCents: number;
+    compareAtPriceCents?: number;
     imageSrc?: string | null;
     imageAlt?: string | null;
     title?: string | null;
@@ -211,6 +220,25 @@ export default function ShopPageClient({
         .filter(Boolean)
         .join(" • ");
 
+      const volumeOffer = hasMultiple ? summarizeProductVolumeOffer(sortedVariants) : null;
+      const singleDiscount = !hasMultiple
+        ? getVariantDiscountInfo(cheapestVariant.priceCents, cheapestVariant.compareAtPriceCents)
+        : null;
+      const singlePerLiter = !hasMultiple
+        ? getVariantPricePerLiterCents(cheapestVariant.priceCents, cheapestVariant.id, cheapestVariant.label)
+        : null;
+
+      const discountBadge = volumeOffer
+        ? formatUpToDiscountBadge(volumeOffer.maxDiscountPct, locale)
+        : singleDiscount
+          ? `-${singleDiscount.discountPct}%`
+          : null;
+      const perLiterHint = volumeOffer?.bestPerLiterCents
+        ? formatFromPerLiterHint(volumeOffer.bestPerLiterCents, locale)
+        : singleDiscount && singlePerLiter
+          ? formatPricePerLiter(singlePerLiter, locale)
+          : null;
+
       return {
         cardKey: `${p.id}::multiple`,
         id: p.id,
@@ -219,6 +247,9 @@ export default function ShopPageClient({
         subtitle,
         badge,
         merchBadge,
+        discountBadge,
+        perLiterHint,
+        compareAtPriceCents: singleDiscount?.compareAtPriceCents,
         imageSrc: cheapestVariant.imageSrc ?? p.imageSrc ?? "",
         imageAlt: cheapestVariant.imageAlt ?? p.imageAlt ?? "",
         priceLabel,

@@ -53,7 +53,8 @@
       {
         "id": "3lt",
         "label": "Latta 3 L",
-        "priceCents": 8400,
+        "priceCents": 7200,
+        "compareAtPriceCents": 8400,
         "sku": "EVO-L-3LT",
         "imageSrc": "/products/EVO-latta-3lt-v2.webp",
         "imageAlt": "Olio EVO Latta 3 lt",
@@ -64,7 +65,8 @@
       {
         "id": "5lt",
         "label": "Latta 5 L",
-        "priceCents": 14000,
+        "priceCents": 11000,
+        "compareAtPriceCents": 14000,
         "sku": "EVO-L-5LT",
         "imageSrc": "/products/EVO-latta-5lt-v2.webp",
         "imageAlt": "Olio EVO Latta 5 lt",
@@ -157,7 +159,8 @@
       {
         "id": "3lt",
         "label": "Latta 3 L",
-        "priceCents": 6000,
+        "priceCents": 5400,
+        "compareAtPriceCents": 6000,
         "sku": "FL-L-3LT",
         "imageSrc": "/products/fruttato-leggero-latta-3lt.webp",
         "imageAlt": "La Dama - Fruttato Leggero Latta 3 L",
@@ -168,7 +171,8 @@
       {
         "id": "5lt",
         "label": "Latta 5 L",
-        "priceCents": 10000,
+        "priceCents": 8500,
+        "compareAtPriceCents": 10000,
         "sku": "FL-L-5LT",
         "imageSrc": "/products/fruttato-leggero-latta-5lt.webp",
         "imageAlt": "La Dama - Fruttato Leggero Latta 5 L",
@@ -254,7 +258,8 @@
       {
         "id": "3lt",
         "label": "Latta 3 L",
-        "priceCents": 6000,
+        "priceCents": 5400,
+        "compareAtPriceCents": 6000,
         "sku": "FM-L-3LT",
         "imageSrc": "/products/fruttato-medio-latta-3lt.webp",
         "imageAlt": "Il Musico - Fruttato Medio Latta 3 L",
@@ -265,7 +270,8 @@
       {
         "id": "5lt",
         "label": "Latta 5 L",
-        "priceCents": 10000,
+        "priceCents": 8500,
+        "compareAtPriceCents": 10000,
         "sku": "FM-L-5LT",
         "imageSrc": "/products/fruttato-medio-latta-5lt.webp",
         "imageAlt": "Il Musico - Fruttato Medio Latta 5 L",
@@ -350,7 +356,8 @@
       {
         "id": "3lt",
         "label": "Latta 3 L",
-        "priceCents": 6000,
+        "priceCents": 5400,
+        "compareAtPriceCents": 6000,
         "sku": "FI-L-3LT",
         "imageSrc": "/products/fruttato-intenso-latta-3lt.webp",
         "imageAlt": "Il Cavaliere - Fruttato Intenso Latta 3 L",
@@ -361,7 +368,8 @@
       {
         "id": "5lt",
         "label": "Latta 5 L",
-        "priceCents": 10000,
+        "priceCents": 8500,
+        "compareAtPriceCents": 10000,
         "sku": "FI-L-5LT",
         "imageSrc": "/products/fruttato-intenso-latta-5lt.webp",
         "imageAlt": "Il Cavaliere - Fruttato Intenso Latta 5 L",

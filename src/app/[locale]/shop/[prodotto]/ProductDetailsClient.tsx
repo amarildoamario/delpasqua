@@ -2,6 +2,15 @@
 
 import { convertStorefrontCents, formatMoney, formatStorefrontPrice, storefrontCurrency } from "@/lib/money";
 import { SHIPPING_RULES } from "@/lib/shippingConfig";
+import {
+  formatFromPerLiterHint,
+  formatPricePerLiter,
+  formatSavingsLabel,
+  formatUpToDiscountBadge,
+  getVariantDiscountInfo,
+  getVariantPricePerLiterCents,
+  summarizeProductVolumeOffer,
+} from "@/lib/variantPricing";
 
 import { isUniformProductImage, shouldContainProductImage } from "@/lib/productImageFit";
 
@@ -42,6 +51,7 @@ type ProductVariant = {
   label: string;
   description?: string;
   priceCents: number;
+  compareAtPriceCents?: number;
   sku?: string;
   imageSrc?: string;
   imageAlt?: string;
@@ -194,10 +204,14 @@ export default function ProductDetailsClient({
     (catalog as Product[]).find((p) => p.id === prodId) ??
     allTranslatedProducts.find((p) => p.id === prodId);
 
-  const getFormatNavItemPrice = (prodId: string, varId: string): number | null => {
+  const getFormatNavItemVariant = (prodId: string, varId: string): ProductVariant | null => {
     const prod = findAvailableProduct(prodId);
     if (!prod) return null;
-    const v = prod.variants?.find((varItem) => String(varItem.id) === String(varId));
+    return prod.variants?.find((varItem) => String(varItem.id) === String(varId)) ?? null;
+  };
+
+  const getFormatNavItemPrice = (prodId: string, varId: string): number | null => {
+    const v = getFormatNavItemVariant(prodId, varId);
     return v ? v.priceCents : null;
   };
 
@@ -784,6 +798,11 @@ export default function ProductDetailsClient({
       };
       const pCopy = priceCaptionCopy[locale as keyof typeof priceCaptionCopy] ?? priceCaptionCopy.it;
 
+      const volumeOffer = hasMultiple && p.variants ? summarizeProductVolumeOffer(p.variants) : null;
+      const singleDiscount = !hasMultiple && cheapestVariant
+        ? getVariantDiscountInfo(cheapestVariant.priceCents, cheapestVariant.compareAtPriceCents)
+        : null;
+
       return {
         id: p.id,
         slug: p.slug,
@@ -791,6 +810,15 @@ export default function ProductDetailsClient({
         subtitle: p.subtitle ?? (cheapestVariant ? formatSizeLabel(cheapestVariant) : ""),
         badge: p.badge,
         merchBadge: p.merchBadge || null,
+        discountBadge: volumeOffer
+          ? formatUpToDiscountBadge(volumeOffer.maxDiscountPct, locale)
+          : singleDiscount
+            ? `-${singleDiscount.discountPct}%`
+            : null,
+        perLiterHint: volumeOffer?.bestPerLiterCents
+          ? formatFromPerLiterHint(volumeOffer.bestPerLiterCents, locale)
+          : null,
+        compareAtPriceCents: singleDiscount?.compareAtPriceCents,
         imageSrc: cheapestVariant?.imageSrc ?? p.imageSrc ?? "",
         imageAlt: cheapestVariant?.imageAlt ?? p.imageAlt ?? "",
         priceLabel: formatStorefrontPrice(priceCents, locale),
@@ -989,17 +1017,48 @@ export default function ProductDetailsClient({
 
 
           {/* Prezzo e Informazioni Fiscali */}
-          <div className="mt-4 flex items-baseline gap-3">
-            <span className="font-sans text-3xl font-extrabold text-[#0A0A0A] tracking-tight">
-              {formatStorefrontPrice(variantPriceCents, locale)}
-            </span>
-            <span className="text-xs text-[#8B7355] font-bold uppercase tracking-[0.15em]">
-              {formatSizeLabel(selectedVariant)}
-            </span>
-            <span className="text-[10px] text-neutral-400 tracking-wider">
-              | IVA inclusa
-            </span>
-          </div>
+          {(() => {
+            const selectedDiscount = getVariantDiscountInfo(variantPriceCents, selectedVariant?.compareAtPriceCents);
+            const selectedPerLiterCents = selectedVariant
+              ? getVariantPricePerLiterCents(variantPriceCents, selectedVariant.id, selectedVariant.label)
+              : null;
+
+            return (
+              <div className="mt-4 flex flex-col gap-1">
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                  <span className="font-sans text-3xl sm:text-4xl font-extrabold text-[#0A0A0A] tracking-tight">
+                    {formatStorefrontPrice(variantPriceCents, locale)}
+                  </span>
+                  {selectedDiscount && (
+                    <>
+                      <span className="font-sans text-lg sm:text-xl font-medium text-neutral-400 line-through">
+                        {formatStorefrontPrice(selectedDiscount.compareAtPriceCents, locale)}
+                      </span>
+                      <span className="inline-flex items-center self-center rounded-[5px] bg-[#9E3B2E] px-3 py-1 text-sm sm:text-base font-extrabold tracking-wide text-white shadow-xs">
+                        -{selectedDiscount.discountPct}%
+                      </span>
+                      <span className="text-sm sm:text-base font-extrabold tracking-tight text-[#9E3B2E]">
+                        {formatSavingsLabel(selectedDiscount.savingsCents, locale)}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-bold uppercase tracking-[0.15em] text-[#8B7355]">
+                    {formatSizeLabel(selectedVariant)}
+                  </span>
+                  {selectedPerLiterCents != null && (
+                    <span className={`font-bold ${selectedDiscount ? "text-[#9E3B2E]" : "text-neutral-700"}`}>
+                      · {formatPricePerLiter(selectedPerLiterCents, locale)}
+                    </span>
+                  )}
+                  <span className="text-[10px] text-neutral-400 tracking-wider">
+                    | IVA inclusa
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
 
 
           {/* Descrizione Breve */}
@@ -1052,20 +1111,27 @@ export default function ProductDetailsClient({
           {formatNavGroups ? (
             <>
               {/* Desktop version */}
-              <div className="hidden md:block mt-2 space-y-4 rounded-[5px] border border-neutral-200/80 bg-[#FAF7F2] p-4">
+              <div className="hidden md:block mt-3 space-y-4 rounded-[6px] border border-neutral-200/80 bg-[#FAF7F2] p-4 sm:p-5">
                 {([
                   ["bottle", text.bottleFormat, formatNavGroups.bottle],
                   ["can", text.canFormat, formatNavGroups.can],
                 ] as const).map(([groupId, label, items]) => (
                   <div key={groupId}>
-                    <label className="mb-2 block text-[10px] font-bold tracking-[0.18em] text-neutral-500 uppercase">
+                    <label className="mb-2.5 block text-[11px] font-bold tracking-[0.18em] text-neutral-500 uppercase">
                       {label}
                     </label>
-                    <div className="flex flex-wrap gap-2.5">
+                    <div className="flex flex-wrap gap-3 sm:gap-3.5">
                       {items.map((item) => {
                         const isSelectable = isFormatItemSelectable(item);
                         const isSelected =
                           isSelectable && item.productId === currentProduct.id && String(item.variantId) === String(selectedVariantId);
+                        const itemVariant = isSelectable ? getFormatNavItemVariant(item.productId, item.variantId) : null;
+                        const itemDiscount = itemVariant
+                          ? getVariantDiscountInfo(itemVariant.priceCents, itemVariant.compareAtPriceCents)
+                          : null;
+                        const itemPerLiter = itemVariant
+                          ? getVariantPricePerLiterCents(itemVariant.priceCents, itemVariant.id, itemVariant.label)
+                          : null;
 
                         return (
                           <button
@@ -1076,15 +1142,37 @@ export default function ProductDetailsClient({
                             onClick={() => {
                               if (isSelectable) handleFormatSelect(item);
                             }}
-                            className={`inline-flex min-h-11 shrink-0 items-center justify-center rounded-[5px] border px-4 py-2.5 text-sm font-semibold tracking-wide transition-all ${
+                            className={`inline-flex min-w-[116px] sm:min-w-[126px] shrink-0 flex-col items-center justify-center rounded-[6px] border px-4 py-3 text-center transition-all ${
                               !isSelectable
                                 ? "bg-neutral-100/80 border-neutral-200/70 text-neutral-400 opacity-50 cursor-not-allowed select-none"
                                 : isSelected
-                                  ? "bg-[#121212] border-[#B5945B] text-white shadow-[0_4px_16px_rgba(0,0,0,0.18)] cursor-pointer"
-                                  : "bg-white border-neutral-200 text-neutral-800 hover:border-[#121212] hover:text-[#121212] hover:bg-neutral-50/50 cursor-pointer"
+                                  ? "bg-[#F4ECE1] border-2 border-[#B5945B] text-[#121212] shadow-[0_4px_14px_rgba(181,148,91,0.22)] cursor-pointer"
+                                  : itemDiscount
+                                    ? "bg-white border-[#E4C2B5] text-neutral-900 hover:border-[#9E3B2E] hover:bg-[#FDF6F3] cursor-pointer"
+                                    : "bg-white border-neutral-200 text-neutral-800 hover:border-[#B5945B] hover:bg-neutral-50/50 cursor-pointer"
                             }`}
                           >
-                            {item.label}
+                            <span className="inline-flex items-center gap-2 text-[15px] font-bold leading-tight text-[#121212]">
+                              <span>{item.label}</span>
+                              {itemDiscount && (
+                                <span className="rounded-[4px] bg-[#9E3B2E] px-2 py-0.5 text-[11px] font-extrabold leading-none text-white">
+                                  -{itemDiscount.discountPct}%
+                                </span>
+                              )}
+                            </span>
+                            {itemPerLiter != null && (
+                              <span
+                                className={`mt-1.5 text-xs font-bold leading-none ${
+                                  itemDiscount
+                                    ? "text-[#9E3B2E]"
+                                    : isSelected
+                                      ? "text-[#6E5A3E]"
+                                      : "text-neutral-400"
+                                }`}
+                              >
+                                {formatPricePerLiter(itemPerLiter, locale)}
+                              </span>
+                            )}
                           </button>
                         );
                       })}
@@ -1123,6 +1211,13 @@ export default function ProductDetailsClient({
                           : false;
                         const isDisabled = !isSelectable || isVarOut;
 
+                        const itemDiscount = variant
+                          ? getVariantDiscountInfo(variant.priceCents, variant.compareAtPriceCents)
+                          : null;
+                        const itemPerLiter = variant
+                          ? getVariantPricePerLiterCents(variant.priceCents, variant.id, variant.label)
+                          : null;
+
                         return (
                           <button
                             key={`${item.productId}:${item.variantId}`}
@@ -1132,16 +1227,18 @@ export default function ProductDetailsClient({
                             onClick={() => {
                               if (!isDisabled) handleFormatSelect(item);
                             }}
-                            className={`w-full flex items-center justify-between p-3.5 border rounded-[5px] text-left transition-all relative overflow-hidden ${
+                            className={`w-full flex items-center justify-between p-4 border rounded-[6px] text-left transition-all relative overflow-hidden ${
                               isDisabled
                                 ? "opacity-45 cursor-not-allowed border-neutral-200/70 bg-neutral-100/60 select-none"
                                 : isSelected
-                                ? "border-[#B5945B] bg-[#121212]/[0.02] shadow-sm cursor-pointer"
-                                : "border-neutral-200 bg-white hover:border-neutral-300 cursor-pointer"
+                                  ? "border-[#121212] bg-[#FFFDF9] shadow-sm cursor-pointer"
+                                  : itemDiscount
+                                    ? "border-[#E4C2B5] bg-[#FFFDFB] hover:border-[#9E3B2E] cursor-pointer"
+                                    : "border-neutral-200 bg-white hover:border-neutral-300 cursor-pointer"
                             }`}
                           >
                             {isSelected && (
-                              <div className="absolute left-0 top-0 bottom-0 w-1 bg-[#B5945B]" />
+                              <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-[#B5945B]" />
                             )}
                             <div className="flex items-center gap-3">
                               <div className={`h-4.5 w-4.5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
@@ -1152,22 +1249,39 @@ export default function ProductDetailsClient({
                                 )}
                               </div>
                               <div className="flex flex-col">
-                                <span className={`text-sm font-semibold tracking-wide ${!isSelectable ? "text-neutral-400" : "text-[#121212]"}`}>
-                                  {item.label}
+                                <span className={`inline-flex items-center gap-1.5 text-[15px] font-bold tracking-wide ${!isSelectable ? "text-neutral-400" : "text-[#121212]"}`}>
+                                  <span>{item.label}</span>
+                                  {itemDiscount && (
+                                    <span className="rounded-[4px] bg-[#9E3B2E] px-1.5 py-0.5 text-[10px] font-extrabold text-white leading-none">
+                                      -{itemDiscount.discountPct}%
+                                    </span>
+                                  )}
                                 </span>
                                 {isVarOut ? (
                                   <span className="text-[10px] text-red-500 font-bold uppercase mt-0.5">
                                     {text.outOfStock}
                                   </span>
                                 ) : (
-                                  <span className="text-[10px] text-neutral-400 font-medium mt-0.5">
-                                    {groupId === "bottle" ? detailText.glassBottle : detailText.metalTin}
+                                  <span className="text-[11px] font-medium mt-0.5 flex items-center gap-1.5">
+                                    <span className="text-neutral-400">
+                                      {groupId === "bottle" ? detailText.glassBottle : detailText.metalTin}
+                                    </span>
+                                    {itemPerLiter != null && (
+                                      <span className={itemDiscount ? "font-bold text-[#9E3B2E]" : "text-neutral-500"}>
+                                        · {formatPricePerLiter(itemPerLiter, locale)}
+                                      </span>
+                                    )}
                                   </span>
                                 )}
                               </div>
                             </div>
-                            <div className="text-right">
-                              <span className={`text-sm font-bold ${!isSelectable ? "text-neutral-400" : isSelected ? "text-[#B5945B]" : "text-neutral-900"}`}>
+                            <div className="text-right flex flex-col items-end">
+                              {itemDiscount && (
+                                <span className="text-xs text-neutral-400 line-through leading-tight">
+                                  {formatStorefrontPrice(itemDiscount.compareAtPriceCents, locale)}
+                                </span>
+                              )}
+                              <span className={`text-base font-extrabold leading-tight ${!isSelectable ? "text-neutral-400" : isSelected ? "text-[#121212]" : "text-neutral-900"}`}>
                                 {formattedPrice}
                               </span>
                             </div>
@@ -1203,14 +1317,14 @@ export default function ProductDetailsClient({
                           isVarOut 
                             ? "opacity-35 cursor-not-allowed border-neutral-100 bg-neutral-50"
                             : isSelected
-                              ? "bg-[#121212] border-[#B5945B] text-white shadow-[0_4px_16px_rgba(0,0,0,0.18)]"
-                              : "bg-white border-neutral-200 text-neutral-800 hover:border-[#121212] hover:text-[#121212] hover:bg-neutral-50/50 hover:scale-[1.01]"
+                              ? "bg-[#F4ECE1] border-2 border-[#B5945B] text-[#121212] shadow-[0_3px_12px_rgba(181,148,91,0.2)]"
+                              : "bg-white border-neutral-200 text-neutral-800 hover:border-[#B5945B] hover:text-[#121212] hover:bg-neutral-50/50 hover:scale-[1.01]"
                         }`}
                       >
                         <span className="text-sm font-semibold tracking-wide">
                           {formatSizeLabel(v)}
                         </span>
-                        <span className={`text-[11px] mt-0.5 ${isSelected ? "text-white/80" : "text-neutral-400"}`}>
+                        <span className={`text-[11px] mt-0.5 ${isSelected ? "text-[#6E5A3E] font-semibold" : "text-neutral-400"}`}>
                           {formatStorefrontPrice(v.priceCents, locale)}
                         </span>
                       </button>

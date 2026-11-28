@@ -1116,6 +1116,12 @@ export async function buildUnifiedAdminReport(options: {
       "insights.blogProductCards.totalClicks": "Somma dei clic diretti conteggiati in tutte le posizioni.",
       "insights.blogProductCards.articles":
         "Tutti gli articoli del blog con i clic diretti conteggiati, sommati tra le edizioni linguistiche.",
+      "insights.largeCanPricing.introductionDate":
+        "Data di introduzione dei prezzi scontati sui formati latta 3 L e 5 L (dalle 00:00 in Europe/Rome).",
+      "insights.largeCanPricing.periods":
+        "Confronto Prima vs Dopo per le latte 3 L e 5 L: sessioni che selezionano la variante, sessioni che aggiungono al carrello, quota sul totale latte aggiunte, unità/litri/incasso pagati e sconto formato concesso.",
+      "insights.largeCanPricing.variantsAfter":
+        "Dettaglio per singola variante scontata (3 L e 5 L) nel periodo Dopo.",
       "meta.quality.includeInternal":
         "Se true include eventi interni/dev; se false filtra env=prod e isInternal=false.",
       "kpis.uniqueVisitors":

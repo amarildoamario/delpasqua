@@ -226,7 +226,7 @@ export default function MobileListCard({
           {/* Dettagli Prodotto */}
           <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
             <div>
-              {(product.badge || product.merchBadge) ? (
+              {(product.badge || product.merchBadge || product.discountBadge) ? (
                 <div className="mb-1.5 flex flex-wrap items-center gap-1">
                   {product.badge && (
                     <span className="bg-[#bda589] text-white text-[8px] font-bold px-1.5 py-0.5 rounded-[3px] uppercase tracking-wider">
@@ -242,6 +242,11 @@ export default function MobileListCard({
                           ? (MERCH_BADGES[upper][locale] ?? MERCH_BADGES[upper].it)
                           : raw;
                       })()}
+                    </span>
+                  )}
+                  {product.discountBadge && (
+                    <span className="bg-[#9E3B2E] text-white text-[9px] font-extrabold px-2 py-0.5 rounded-[3px] uppercase tracking-wider">
+                      {product.discountBadge}
                     </span>
                   )}
                 </div>
@@ -282,16 +287,23 @@ export default function MobileListCard({
         {/* Parte Inferiore: Riga Separata per Prezzo e Carrello */}
         <div className="flex items-center justify-between pt-2.5 border-t border-neutral-100/80 mt-3 relative z-20">
           {/* Prezzo */}
-          <div className="flex items-baseline gap-1.5">
-            {product.variantsCount && product.variantsCount > 1 && (
-              <span className="text-[8px] xs:text-[9px] text-neutral-400 font-bold uppercase tracking-wider">
-                {copy.from}
+          <div className="flex flex-col">
+            <div className="flex items-baseline gap-1.5">
+              {product.variantsCount && product.variantsCount > 1 && (
+                <span className="text-[8px] xs:text-[9px] text-neutral-400 font-bold uppercase tracking-wider">
+                  {copy.from}
+                </span>
+              )}
+              <span className="text-base font-extrabold text-[#1f1a17]">
+                {product.priceLabel}
+              </span>
+              <span className="text-[9px] text-neutral-400">{locale === "it" ? "IVA incl." : "VAT incl."}</span>
+            </div>
+            {product.perLiterHint && (
+              <span className="mt-0.5 inline-flex w-fit items-center rounded-[3px] bg-[#FDF2EF] px-1.5 py-0.5 text-[10px] font-bold text-[#8F2D20] leading-tight">
+                {product.perLiterHint}
               </span>
             )}
-            <span className="text-base font-extrabold text-[#1f1a17]">
-              {product.priceLabel}
-            </span>
-            <span className="text-[9px] text-neutral-400">{locale === "it" ? "IVA incl." : "VAT incl."}</span>
           </div>
 
           {/* Azioni: Cuore + Bottone Aggiungi */}

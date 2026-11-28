@@ -4,6 +4,7 @@ import { metricsPeriod } from "./salesMetrics";
 import { CHECKOUT_AUDIENCE_TYPES } from "./checkoutAudience";
 import { computeFunnelsAndSeries, toRomeDateISO, type V6OrderInput } from "./metricsAnalyticsV6";
 import { summarizeBlogCards } from "./blogCardMetrics";
+import { summarizeLargeCanPricing } from "./largeCanPricingMetrics";
 import { readVoucherCheckouts } from "./voucherMetrics";
 import { readTastingStripeCheckouts } from "./tastingStripeCheckouts";
 
@@ -22,6 +23,7 @@ type InsightOrder = {
   refundCents?: number | null; refundedAt?: Date | null;
   createdAt: Date; paidAt: Date | null; isTest: boolean; stripeCheckoutSessionId: string | null;
   status?: string; updatedAt?: Date;
+  items?: { productId: string; variantId: string; qty: number; unitPriceCents?: number; lineTotalCents?: number }[];
   events: { metaJson: string | null; type?: string; createdAt?: Date; toStatus?: string | null }[];
 };
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Rome", weekday: "short", hour: "2-digit", hourCycle: "h23" });
@@ -224,6 +226,7 @@ export function summarizeCommerceInsights(orders: InsightOrder[], events: Insigh
     weekdayExposure: v6.weekdayExposure,
     sessionFunnel: v6.sessionFunnel,
     blogProductCards: summarizeBlogCards(events, v6.blogCohort, start, endExclusive, now),
+    largeCanPricing: summarizeLargeCanPricing(events, uniqueOrders, start, endExclusive, now),
     cartFunnel: v6.cartFunnel,
     checkoutCohort: v6.checkoutCohort,
     productFunnel: v6.productFunnel,
@@ -247,6 +250,7 @@ export async function readCommerceInsights(
   const [orders, events, vouchers, tastingCheckouts] = await Promise.all([
     db.order.findMany({ where: { isTest: false, OR: [{ createdAt: { gte: start, lt: endExclusive } }, { paidAt: { gte: start, lt: endExclusive } }, { refundedAt: { gte: start, lt: endExclusive } }] },
       select: { id: true, quoteId: true, userAgent: true, email: true, totalCents: true, refundCents: true, refundedAt: true, isTest: true, createdAt: true, paidAt: true, stripeCheckoutSessionId: true, status: true, updatedAt: true,
+        items: { select: { productId: true, variantId: true, qty: true, unitPriceCents: true, lineTotalCents: true } },
         events: { where: { OR: [{ type: { in: ["ANALYTICS_CONTEXT", "ORDER_EXPIRED", "ORDER_CANCELED", "STRIPE_SESSION_FAILED", ...CHECKOUT_AUDIENCE_TYPES] } }, { toStatus: { in: ["ANNULLATO", "SCADUTO", "FALLITO"] } }] },
           select: { metaJson: true, type: true, createdAt: true, toStatus: true } } } }),
     prefetchedEvents ?? db.analyticsEvent.findMany({ where: { ...quality, createdAt: { gte: start, lt: endExclusive }, type: { in: ["page_view", "add_to_cart", "checkout_canceled", "purchase", "product_view", "select_variant", "view_cart", "checkout_click", "begin_checkout", "contact_click", "blog_product_click"] } },

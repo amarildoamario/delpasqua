@@ -41,6 +41,7 @@ export type CatalogVariant = {
   id: string;
   label?: string;
   priceCents?: number;
+  compareAtPriceCents?: number;
   sku?: string;
   cartAliases?: CatalogCartAlias[];
   imageSrc?: string;

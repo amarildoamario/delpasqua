@@ -63,7 +63,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
 
   return (
     // Absolute positioning on desktop keeps admin dialogs in the navbar's stacking context.
-    <div className="admin-panel fixed inset-x-0 bottom-0 top-[var(--main-navbar-offset,98px)] flex min-w-0 flex-col overflow-hidden bg-neutral-50 md:top-[var(--main-navbar-offset,118px)] lg:flex-row lg:pointer-fine:absolute">
+    <div className="admin-panel fixed inset-x-0 bottom-0 top-[var(--main-navbar-offset,98px)] flex min-w-0 flex-col overflow-clip bg-neutral-50 md:top-[var(--main-navbar-offset,118px)] lg:flex-row lg:pointer-fine:absolute">
       {/* Modern Executive Sidebar (Desktop aside + Mobile topbar & drawer) */}
       <AdminSidebar
         counts={{
@@ -76,9 +76,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
       />
 
       {/* Main Content Side Column */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-neutral-50">
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-clip bg-neutral-50">
         {/* Scrollable inner content box */}
-        <div id="admin-content" className="no-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3.5 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-6 lg:pb-6">
+        <div id="admin-content" className="relative no-scrollbar min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-3.5 pt-4 pb-[calc(1rem+env(safe-area-inset-bottom))] sm:px-6 sm:pt-6 lg:pb-6">
           {databaseReadOnly ? (
             <div role="status" className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
               <strong>Modalità consultazione.</strong> Il database online è in sola lettura. I salvataggi richiedono un database di sviluppo separato.

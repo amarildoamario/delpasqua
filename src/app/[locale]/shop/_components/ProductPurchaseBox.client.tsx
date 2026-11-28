@@ -3,6 +3,7 @@
 
 import { convertStorefrontCents, formatMoney, formatStorefrontPrice, storefrontCurrency } from "@/lib/money";
 import { SHIPPING_RULES } from "@/lib/shippingConfig";
+import { formatPricePerLiter, formatSavingsLabel, getVariantDiscountInfo, getVariantPricePerLiterCents } from "@/lib/variantPricing";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { useCart } from "@/context/CartContext";
@@ -27,6 +28,7 @@ type ProductVariant = {
   id: string;
   label: string;
   priceCents: number;
+  compareAtPriceCents?: number;
   sku?: string;
 };
 
@@ -535,14 +537,32 @@ export default function ProductPurchaseBox({
         <div className="flex items-start justify-between gap-4">
           <div>
             <span className="text-[10px] font-medium tracking-[0.2em] text-neutral-400 uppercase">{productId}</span>
-            <div className="mt-1 flex items-baseline gap-2">
+            <div className="mt-1 flex flex-wrap items-baseline gap-2">
               <span className="font-sans text-3xl font-bold text-neutral-900">{formatStorefrontPrice(priceCents, locale)}</span>
-              {variants.length > 1 && (
-                <span className="text-sm text-neutral-400 line-through">
-                  {formatStorefrontPrice(Math.max(...variants.map((v) => v.priceCents)), locale)}
-                </span>
-              )}
+              {(() => {
+                const discount = getVariantDiscountInfo(priceCents, selected?.compareAtPriceCents);
+                if (!discount) return null;
+                return (
+                  <>
+                    <span className="text-sm text-neutral-400 line-through">
+                      {formatStorefrontPrice(discount.compareAtPriceCents, locale)}
+                    </span>
+                    <span className="rounded-[4px] bg-[#9E3B2E] px-2 py-0.5 text-[11px] font-extrabold text-white">
+                      -{discount.discountPct}%
+                    </span>
+                    <span className="rounded-[4px] border border-[#E8C5B8] bg-[#FDF2EF] px-2 py-0.5 text-[11px] font-bold text-[#8F2D20]">
+                      {formatSavingsLabel(discount.savingsCents, locale)}
+                    </span>
+                  </>
+                );
+              })()}
             </div>
+            {(() => {
+              const perLiter = selected ? getVariantPricePerLiterCents(priceCents, selected.id, selected.label) : null;
+              return perLiter != null ? (
+                <div className="mt-1 text-xs font-bold text-[#8F2D20]">{formatPricePerLiter(perLiter, locale)}</div>
+              ) : null;
+            })()}
           </div>
 
           <div style={{ borderRadius: '5px' }} className="flex items-center gap-1.5 bg-neutral-50 px-3 py-1.5">
