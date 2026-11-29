@@ -1,6 +1,6 @@
 import InfoTooltip from "./InfoTooltip";
 import type { CommercialEconomicsSummary } from "@/lib/server/commercialTransactions";
-import type { V7ReconciliationReport } from "@/lib/server/metricsAnalyticsV7";
+import type { V8ReconciliationReport } from "@/lib/server/metricsAnalyticsV8";
 
 type DailyRow = {
   date: string;
@@ -19,12 +19,6 @@ type DailyRow = {
 };
 
 type Forecasts = {
-  completeDaysSample: number;
-  trafficBaseline: {
-    avgSessionsPerCompleteDay: number;
-    projected30dSessionsAtConstantPace: number | null;
-    note: string;
-  } | null;
   operationalBaseline: {
     launchDate: string;
     completeOperationalDays: number;
@@ -39,7 +33,7 @@ type Props = {
   economics: CommercialEconomicsSummary;
   daily: DailyRow[];
   forecasts: Forecasts;
-  reconciliation: V7ReconciliationReport;
+  reconciliation: V8ReconciliationReport;
   periodLabel: string;
   observedThrough: string;
   isPartialPeriod: boolean;
@@ -189,43 +183,25 @@ export default function V7EconomicsSection({
       </section>
 
       {/* Forecast operativo */}
-      {(forecasts.operationalBaseline || forecasts.trafficBaseline) ? (
+      {forecasts.operationalBaseline ? (
         <section className="rounded-2xl border border-neutral-200 bg-white p-3.5 sm:p-4">
           <h2 className="text-sm font-extrabold text-neutral-900">Forecast operativo traffico</h2>
           <p className="text-xs text-neutral-500">
             Proiezione lineare su giorni completi (esclude la giornata parziale in corso; preserva i giorni a zero visite).
           </p>
-          <div className="mt-2.5 grid gap-3 sm:grid-cols-2 text-xs tabular-nums">
-            {forecasts.operationalBaseline ? (
-              <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">
-                  Baseline post-lancio (dal {forecasts.operationalBaseline.launchDate})
-                </div>
-                <div className="mt-1 text-base font-extrabold text-neutral-900">
-                  {forecasts.operationalBaseline.avgSessionsPerDay !== null
-                    ? `${numFmt.format(forecasts.operationalBaseline.avgSessionsPerDay)} sess./giorno`
-                    : "—"}
-                </div>
-                <div className="mt-0.5 text-neutral-600">
-                  Proiezione 30 gg: <strong>{forecasts.operationalBaseline.projected30dSessions !== null ? numFmt.format(forecasts.operationalBaseline.projected30dSessions) : "—"}</strong>
-                  {" · "}{forecasts.operationalBaseline.completeOperationalDays} gg completi ({numFmt.format(forecasts.operationalBaseline.sessions)} sess.)
-                </div>
-              </div>
-            ) : null}
-            {forecasts.trafficBaseline ? (
-              <div className="rounded-xl border border-neutral-200 bg-neutral-50/70 p-3">
-                <div className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">
-                  Baseline periodo selezionato
-                </div>
-                <div className="mt-1 text-base font-extrabold text-neutral-900">
-                  {numFmt.format(forecasts.trafficBaseline.avgSessionsPerCompleteDay)} sess./giorno
-                </div>
-                <div className="mt-0.5 text-neutral-600">
-                  Proiezione 30 gg: <strong>{forecasts.trafficBaseline.projected30dSessionsAtConstantPace !== null ? numFmt.format(forecasts.trafficBaseline.projected30dSessionsAtConstantPace) : "—"}</strong>
-                  {" · "}{forecasts.completeDaysSample} gg completi nel filtro
-                </div>
-              </div>
-            ) : null}
+          <div className="mt-2.5 rounded-xl border border-neutral-200 bg-neutral-50/70 p-3 text-xs tabular-nums">
+            <div className="text-[11px] font-bold uppercase tracking-wide text-neutral-500">
+              Baseline post-lancio (dal {forecasts.operationalBaseline.launchDate})
+            </div>
+            <div className="mt-1 text-base font-extrabold text-neutral-900">
+              {forecasts.operationalBaseline.avgSessionsPerDay !== null
+                ? `${numFmt.format(forecasts.operationalBaseline.avgSessionsPerDay)} sess./giorno`
+                : "—"}
+            </div>
+            <div className="mt-0.5 text-neutral-600">
+              <strong>{forecasts.operationalBaseline.projected30dSessions !== null ? numFmt.format(forecasts.operationalBaseline.projected30dSessions) : "—"}</strong> sessioni previste in 30 gg
+              {" · "}{forecasts.operationalBaseline.completeOperationalDays} gg completi ({numFmt.format(forecasts.operationalBaseline.sessions)} sess.)
+            </div>
           </div>
         </section>
       ) : null}

@@ -29,6 +29,8 @@ export function summarizeBlogCards(
   const clicksFrom = Math.max(+start, +trackingStart);
   const clicksByPosition = { title: 0, after_first_paragraph: 0, end: 0 };
   const articleClicks = new Map<string, number>();
+  const clickSessions = new Set<string>();
+  const articleClickSessions = new Map<string, Set<string>>();
   const cardClickBeforeProduct = new Set<string>();
   const shopListBeforeProduct = new Set<string>();
 
@@ -55,6 +57,10 @@ export function summarizeBlogCards(
     if (id && position) {
       clicksByPosition[position]++;
       articleClicks.set(id, (articleClicks.get(id) ?? 0) + 1);
+      clickSessions.add(event.sessionId);
+      const sessions = articleClickSessions.get(id) ?? new Set<string>();
+      sessions.add(event.sessionId);
+      articleClickSessions.set(id, sessions);
       if (onWayToProduct) cardClickBeforeProduct.add(event.sessionId);
     }
   }
@@ -91,7 +97,10 @@ export function summarizeBlogCards(
     totalBlogSessions: firstVisitAt.size,
     totalProductSessions: productSessionIds.size,
     totalClicks: Object.values(clicksByPosition).reduce((total, clicks) => total + clicks, 0),
+    sessionsWithCardClick: clickSessions.size,
     changePercentagePoints: before != null && after != null ? (after - before) * 100 : null,
-    articles: articles.map((article) => ({ ...article, clicks: articleClicks.get(article.id) ?? 0 })),
+    articles: articles.map((article) => ({
+      ...article, clicks: articleClicks.get(article.id) ?? 0, sessionsWithClick: articleClickSessions.get(article.id)?.size ?? 0,
+    })),
   };
 }

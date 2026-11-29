@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { requireAdminApi } from "@/lib/server/adminAuth";
 import { buildUnifiedAdminReport } from "@/lib/server/unifiedReportExport";
+import { trafficScope } from "@/lib/analytics/traffic";
 
 export const dynamic = "force-dynamic";
 
@@ -15,17 +16,15 @@ export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const startParam = getOne(searchParams.get("start") ?? undefined);
   const endParam = getOne(searchParams.get("end") ?? undefined);
-  const internalRaw = (searchParams.get("internal") ?? "").toLowerCase();
-  const includeInternal =
-    internalRaw === "1" || internalRaw === "true" || internalRaw === "yes" || internalRaw === "on";
+  const traffic = trafficScope(searchParams.get("traffic"), searchParams.get("internal"));
 
   const { payload, startISO, endISO } = await buildUnifiedAdminReport({
     startParam,
     endParam,
-    includeInternal,
+    traffic,
   });
 
-  const filename = `metrics_${startISO}_to_${endISO}${includeInternal ? "_inclInternal" : ""}.json`;
+  const filename = `metrics_${startISO}_to_${endISO}${traffic === "commercial" ? "" : `_${traffic}`}.json`;
 
   return guard.attach(
     new NextResponse(JSON.stringify(payload, null, 2), {

@@ -34,9 +34,11 @@ test("owner-only attempts disappear from lost checkout count/value; external use
   assert.equal(sales.paidOrders, 1);
   assert.equal(sales.realizedRevenueEur, 300);
   const insights = summarizeCommerceInsights([base, shared, paid], [], [], start, end);
-  assert.equal(insights.stripe.started, 2);
+  assert.equal(insights.stripe.started, 1);
   assert.equal(insights.stripe.canceledUnpaid, 1);
-  assert.equal(insights.stripe.paid, 1);
+  assert.equal(insights.stripe.paid, 0);
+  assert.equal(insights.orderAttribution.paidOrders, 1);
+  assert.equal(summarizeCommerceInsights([base, shared, paid], [], [], start, end, "internal").stripe.started, 2);
 });
 
 test("retroactive exclusion uses exact browser/environment and retracts only its own audience marker", async () => {
@@ -46,17 +48,17 @@ test("retroactive exclusion uses exact browser/environment and retracts only its
     analyticsEvent: { findMany: async () => [{ orderId: "own-order" }] },
     orderEvent: {
       findMany: async () => [
-        { orderId: "context-order", metaJson: JSON.stringify({ visitorId: "owner-phone", env: "prod" }) },
-        { orderId: "other-browser", metaJson: JSON.stringify({ visitorId: "owner-phone-other", env: "prod" }) },
-        { orderId: "local", metaJson: JSON.stringify({ visitorId: "owner-phone", env: "dev" }) },
-        { orderId: "malformed", metaJson: "not json" },
+        { id: "known-marker", type: CHECKOUT_EXTERNAL, orderId: "context-order", metaJson: JSON.stringify({ visitorId: "owner-phone", env: "prod" }) },
+        { id: "other-marker", type: CHECKOUT_EXTERNAL, orderId: "other-browser", metaJson: JSON.stringify({ visitorId: "owner-phone-other", env: "prod" }) },
+        { id: "dev-marker", type: CHECKOUT_EXTERNAL, orderId: "local", metaJson: JSON.stringify({ visitorId: "owner-phone", env: "dev" }) },
+        { id: "broken-marker", type: CHECKOUT_EXTERNAL, orderId: "malformed", metaJson: "not json" },
       ],
-      deleteMany: async (args: unknown) => { removed.push(args); return { count: 1 }; },
+      updateMany: async (args: unknown) => { removed.push(args); return { count: 1 }; },
       createMany: async (args: unknown) => { inserted.push(args); return { count: 2 }; },
     },
   } as unknown as Pick<PrismaClient, "analyticsEvent" | "orderEvent" | "order">;
-  await excludeCheckoutHistory(db, "owner-phone", "prod");
-  assert.deepEqual(removed, [{ where: { orderId: { in: ["own-order", "context-order"] }, type: CHECKOUT_EXTERNAL,
-    metaJson: JSON.stringify({ visitorId: "owner-phone", env: "prod" }) } }]);
+  await excludeCheckoutHistory(db, { visitorId: "owner-phone" }, "prod");
+  assert.deepEqual(removed, [{ where: { type: CHECKOUT_EXTERNAL, OR: [{ id: { in: ["known-marker"] } }] },
+    data: { type: "CHECKOUT_CUSTOMER_BROWSER_RECLASSIFIED" } }]);
   assert.deepEqual(inserted, [{ data: ["own-order", "context-order"].map((orderId) => ({ id: `${CHECKOUT_INTERNAL}-${orderId}`, orderId, type: CHECKOUT_INTERNAL })), skipDuplicates: true }]);
 });

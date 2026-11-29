@@ -5,6 +5,7 @@ import { ANALYTICS_TYPES, analyticsPath, isAdminPath, isVoucherCheckoutPath, typ
 import { AnalyticsQueue, ANALYTICS_BATCH_SIZE, ANALYTICS_FLUSH_MS } from "./queue";
 import { browserAnalyticsExcluded } from "./exclusion";
 import { blogProductClickData } from "./blogProductClick";
+import { isCartSelectionMethod, parseCartSnapshot } from "./cartSnapshot";
 
 type Track = Partial<Omit<AnalyticsEvent, "type" | "visitorId" | "sessionId">> & { type: string };
 const STORAGE_KEY = "analytics_queue_v2";
@@ -104,9 +105,17 @@ export function track(event: Track) {
   if (event.productKey === "prodotto-test") return;
   const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {};
   if (data.isTest === true) return;
-  const numbers: Record<string, number> = {};
+  const metricsData: Record<string, unknown> = {};
   for (const key of ["qty", "unitPriceCents", "totalCents", "itemsCount", "fromQty", "toQty", "delta", "resultsCount"]) {
-    if (typeof data[key] === "number" && Number.isFinite(data[key])) numbers[key] = data[key];
+    if (typeof data[key] === "number" && Number.isFinite(data[key])) metricsData[key] = data[key];
+  }
+  if (event.type === "add_to_cart" && isCartSelectionMethod(data.selectionMethod)) {
+    metricsData.selectionMethod = data.selectionMethod;
+  }
+  if (event.type === "cart_snapshot") {
+    const lines = parseCartSnapshot(data.lines);
+    if (!lines) return;
+    metricsData.lines = lines;
   }
   const env = location.hostname === "delpasqua.com" || location.hostname === "www.delpasqua.com" ? "prod" : "dev";
   const ids = identity();
@@ -124,7 +133,7 @@ export function track(event: Track) {
     path: analyticsPath(event.path ?? location.pathname),
     referrer,
     cartId, env, isInternal: env !== "prod",
-    data: event.type === "blog_product_click" ? blogProductClickData(data) : numbers,
+    data: event.type === "blog_product_click" ? blogProductClickData(data) : metricsData,
   };
   const pending = getQueue();
   pending.add(item);

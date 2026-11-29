@@ -1,6 +1,7 @@
 import { readFinanceLedger } from "@/lib/server/financeLedger";
 import { summarizeCommercialEconomics } from "@/lib/server/commercialTransactions";
-import { SITE_ANALYTICS_FILTER } from "@/lib/server/analyticsFilters";
+import { analyticsQuality, SITE_ANALYTICS_FILTER } from "@/lib/server/analyticsFilters";
+import { TRAFFIC_LABELS, trafficScope } from "@/lib/analytics/traffic";
 import React from "react";
 import { Link } from "@/i18n/routing";
 import RangePicker from "@/app/[locale]/admin/dashboard/RangerPicker";
@@ -21,11 +22,14 @@ import { summarizePageRankings } from "@/lib/pageRankings";
 import { ACTIVITY_TIMEFRAMES, readActivityTimeline } from "@/lib/server/activityTimeline";
 import { paidVouchersInPeriod, readVoucherCheckouts } from "@/lib/server/voucherMetrics";
 import { commercialTastingBooking } from "@/lib/server/voucherTest";
+import { readTastingBookingTraffic, tastingBookingTrafficWhere } from "@/lib/server/tastingTraffic";
 import { readCommerceInsights } from "@/lib/server/commerceInsights";
 import { readCustomerMetrics } from "@/lib/server/customerMetrics";
 import { computeHistoricalCustomerRetention } from "@/lib/server/metricsAnalyticsV6";
-import { runV7ConsistencyChecks } from "@/lib/server/metricsAnalyticsV7";
+import { runV8ConsistencyChecks } from "@/lib/server/metricsAnalyticsV8";
 import Kpi from "../_components/Kpi";
+import TrafficScopeLinks from "../_components/TrafficScopeLinks";
+import InternalTrafficManager from "./InternalTrafficManager";
 
 export const dynamic = "force-dynamic";
 
@@ -36,12 +40,6 @@ function formatEur(n: number | null | undefined) {
 
 function getOne(v: string | string[] | undefined) {
   return Array.isArray(v) ? v[0] : v;
-}
-
-function truthy(v?: string) {
-  if (!v) return false;
-  const s = v.toLowerCase();
-  return s === "1" || s === "true" || s === "yes" || s === "on";
 }
 
 function pct(n: number | null) {
@@ -74,8 +72,7 @@ export default async function AdminMetricsPage({
   const startParam = getOne(sp.start);
   const endParam = getOne(sp.end);
 
-  // ✅ internal robusto
-  const includeInternal = truthy(getOne(sp.internal));
+  const traffic = trafficScope(getOne(sp.traffic), getOne(sp.internal));
 
   const period = metricsPeriod(startParam, endParam, new Date(), ADMIN_REPORT_LOOKBACK_DAYS);
   const { start, endExclusive, startISO, endISO } = period;
@@ -85,19 +82,8 @@ export default async function AdminMetricsPage({
 
   const SITE_ONLY = SITE_ANALYTICS_FILTER;
 
-  // ✅ Se internal=1 NON filtriamo nulla (né env né isInternal)
-  // ✅ Se internal=0 applichiamo filtro qualità
-  const QUALITY_FILTER = includeInternal ? {} : { isInternal: false, env: "prod" as const };
-
-  // ✅ DEBUG: se con internal=1 risultano 0 qui, significa che nel DB NON stai salvando eventi
-  const [dbgTotal, dbgRange, dbgRangePV, dbgRangeProd] = includeInternal
-    ? await Promise.all([
-        prisma.analyticsEvent.count(),
-        prisma.analyticsEvent.count({ where: rangeWhere }),
-        prisma.analyticsEvent.count({ where: { ...rangeWhere, type: "page_view" } }),
-        prisma.analyticsEvent.count({ where: { ...rangeWhere, type: "product_view" } }),
-      ])
-    : [0, 0, 0, 0];
+  const QUALITY_FILTER = analyticsQuality(traffic);
+  const internalTastings = traffic === "all" ? Promise.resolve([]) : readTastingBookingTraffic(prisma, start, endExclusive);
 
   const [pageViews, pageLeaves] = await Promise.all([
     prisma.analyticsEvent.count({ where: { ...rangeWhere, type: "page_view", ...SITE_ONLY, ...QUALITY_FILTER } }),
@@ -158,7 +144,6 @@ export default async function AdminMetricsPage({
   ]);
   const economics = summarizeCommercialEconomics(ledger.transactions, start, endExclusive);
   const paidVouchers = paidVouchersInPeriod(await voucherCheckouts, start, endExclusive).sort((a, b) => +b.paidAt - +a.paidAt);
-  const conversionAnalytics = salesConversion(sales.paidOrders, uniqueSessions);
 
   const avgPagesPerSession = uniqueSessions > 0 ? pageViews / uniqueSessions : null;
 
@@ -293,7 +278,9 @@ export default async function AdminMetricsPage({
       select: { productKey: true, variantKey: true, data: true, cartId: true },
     }),
     prisma.contactMessage.count({ where: rangeWhere }),
-    prisma.tastingBooking.count({ where: { ...rangeWhere, ...commercialTastingBooking } }),
+    internalTastings.then((ids) => prisma.tastingBooking.count({
+      where: { ...rangeWhere, ...commercialTastingBooking, ...tastingBookingTrafficWhere(ids, traffic) },
+    })),
   ]);
 
   const listCtr = listViews > 0 ? productClicks / listViews : null;
@@ -319,17 +306,18 @@ export default async function AdminMetricsPage({
 
   const addToCartTotalMap = addsByProduct;
   const [insights, customers, activity] = await Promise.all([
-    readCommerceInsights(prisma, start, endExclusive, includeInternal, voucherCheckouts),
+    readCommerceInsights(prisma, start, endExclusive, traffic, voucherCheckouts),
     readCustomerMetrics(prisma),
-    readActivityTimeline(prisma, getOne(sp.activity), endISO, includeInternal),
+    readActivityTimeline(prisma, getOne(sp.activity), endISO, traffic),
   ]);
   const historicalRetention = computeHistoricalCustomerRetention(
     sales.paidOrdersMeta,
     customers.rows,
     start,
   );
-  const reconciliation = runV7ConsistencyChecks({
+  const reconciliation = runV8ConsistencyChecks({
     economics: sales.economics,
+    traffic,
     daily: insights.daily,
     insightsDaily: insights.daily,
     checkoutCohort: insights.checkoutCohort,
@@ -342,7 +330,12 @@ export default async function AdminMetricsPage({
     ...(economics.contributionMargin.actualMarginCents === null
       ? ["Margine di contribuzione effettivo (COGS reale non registrato; esposta stima ipotetica 60% sui soli beni)"]
       : []),
-    "Saldo finale carrelli / valore carrelli persi (non ricostruibile dai soli eventi add_to_cart)",
+    ...(insights.cartBalance.cartsWithPricedFinalSnapshot < insights.cartBalance.trackedCarts
+      ? ["Valore finale parziale: mancano rilevazioni complete per alcuni carrelli."]
+      : []),
+    ...(insights.checkoutCohort.checkoutsWithoutAmount > 0
+      ? [`Importo indisponibile per ${nice(insights.checkoutCohort.checkoutsWithoutAmount)} tentativi Stripe.`]
+      : []),
     ...(unpricedUnits > 0 ? [`${nice(unpricedUnits)} unità aggiunte al carrello senza prezzo storico`] : []),
   ];
   const prodFunnelByKey = new Map(insights.productFunnel.map((r) => [r.productKey, r]));
@@ -353,8 +346,7 @@ export default async function AdminMetricsPage({
   const roas = monthlyAdSpendEur > 0 ? +(economics.grossPaymentsEur / monthlyAdSpendEur).toFixed(2) : null;
 
   const activityLinks = ACTIVITY_TIMEFRAMES.map((item) => {
-    const query = new URLSearchParams({ start: startISO, end: endISO, activity: item.key });
-    if (includeInternal) query.set("internal", "1");
+    const query = new URLSearchParams({ start: startISO, end: endISO, activity: item.key, traffic });
     return { key: item.key, label: item.label, href: `?${query.toString()}#activity-timeline` };
   });
 
@@ -368,12 +360,12 @@ export default async function AdminMetricsPage({
             <span className="font-semibold">{startISO}</span>
             <span>→</span>
             <span className="font-semibold">{endISO}</span>
-            {includeInternal ? <span className="font-bold text-amber-600">(include internal)</span> : null}
+            <span>· {TRAFFIC_LABELS[traffic]}</span>
           </div>
         }
         actions={
           <a
-            href={`/admin/metrics/export?start=${startISO}&end=${endISO}${includeInternal ? "&internal=1" : ""}`}
+            href={`/admin/metrics/export?start=${startISO}&end=${endISO}&traffic=${traffic}`}
             className="w-full sm:w-auto shrink-0 inline-flex items-center justify-center rounded-xl border border-neutral-200 bg-white px-3.5 py-2 sm:py-2 text-xs sm:text-sm font-extrabold text-neutral-900 shadow-sm hover:bg-neutral-50 transition-colors"
           >
             Scarica report (.json)
@@ -382,31 +374,9 @@ export default async function AdminMetricsPage({
       />
 
       <RangePicker startISO={startISO} endISO={endISO} />
+      <TrafficScopeLinks scope={traffic} params={sp} />
+      <InternalTrafficManager />
     <CommerceInsights insights={insights} customers={customers} activity={activity} activityLinks={activityLinks} />
-
-    {/* ✅ DEBUG BOX solo quando internal=1 */}
-    {includeInternal ? (
-      <div className="rounded-3xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-        <div className="font-extrabold">Debug (internal=1)</div>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <div>
-            Eventi totali DB: <b>{nice(dbgTotal)}</b>
-          </div>
-          <div>
-            Eventi nel range: <b>{nice(dbgRange)}</b>
-          </div>
-          <div>
-            page_view nel range: <b>{nice(dbgRangePV)}</b>
-          </div>
-          <div>
-            product_view nel range: <b>{nice(dbgRangeProd)}</b>
-          </div>
-        </div>
-        <div className="mt-2 text-xs opacity-80">
-          Se questi sono 0, NON stai salvando eventi nel DB (o stai usando un DB diverso tra API e dashboard).
-        </div>
-      </div>
-    ) : null}
 
     {/* 💼 INTELLIGENCE COMMERCIALE & FATTURATO */}
     <div className="space-y-2.5">
@@ -434,6 +404,11 @@ export default async function AdminMetricsPage({
           title="Valore Lordo Aggiunte Carrello"
           value={formatEur(potentialCartRevenueEur)}
           subtitle={`Media aggiunte: ${formatEur(avgCartValueEur)} (${nice(cartsWithAdditions)} carrelli; ${nice(unpricedUnits)} n/d)`}
+        />
+        <Kpi
+          title="Ultimo valore rilevato dei carrelli"
+          value={formatEur(insights.cartBalance.finalObservedListValueCents === null ? null : insights.cartBalance.finalObservedListValueCents / 100)}
+          subtitle={`${nice(insights.cartBalance.cartsWithPricedFinalSnapshot)} su ${nice(insights.cartBalance.trackedCarts)} carrelli · prezzi di listino`}
         />
         <Kpi
           title="Tentativi di checkout non pagati"
@@ -566,9 +541,9 @@ export default async function AdminMetricsPage({
       <Kpi title="Pageviews" value={nice(pageViews)} subtitle={`leave: ${nice(pageLeaves)} (${pageViews > 0 ? pct(pageLeaves / pageViews) : "—"})`} />
       <Kpi title="Pagine / sessione" value={avgPagesPerSession !== null ? round1(avgPagesPerSession) : "—"} subtitle={`med: ${medianPagesPerSession ?? "—"} · 1p: ${pct(bounceRate)}`} />
       <Kpi
-        title="Rapporto Ordini / Sessioni"
-        value={pct(conversionAnalytics)}
-        subtitle={`Ecommerce coorte: ${pct(insights.sessionFunnel.purchaseRate)} · ${nice(sales.paidOrders)} / ${nice(uniqueSessions)}`}
+        title="Conversione ecommerce"
+        value={insights.sessionFunnel.purchaseRate === null ? "—" : `${(insights.sessionFunnel.purchaseRate * 100).toFixed(3)}%`}
+        subtitle={`${nice(insights.sessionFunnel.purchasingSessions)} sessioni con acquisto / ${nice(insights.sessionFunnel.sessions)}`}
       />
       <Kpi
         title="Ordini effettuati"
@@ -588,8 +563,8 @@ export default async function AdminMetricsPage({
       <Kpi title="Vendite confermate" value={nice(sales.paidOrders)} subtitle="ordini commerciali" />
       <Kpi
         title="Checkout non pagati"
-        value={pct(sales.unpaidCheckoutRate)}
-        subtitle={`${nice(sales.unpaidCheckouts)} / ${nice(sales.startedCheckouts)} creati`}
+        value={pct(insights.checkoutCohort.unpaidAtObservationRate)}
+        subtitle={`${nice(insights.checkoutCohort.stripeCheckoutsStarted - insights.checkoutCohort.paid)} / ${nice(insights.checkoutCohort.stripeCheckoutsStarted)} tentativi Stripe`}
       />
       <Kpi
         title="Tempo medio pagamento"
@@ -608,16 +583,16 @@ export default async function AdminMetricsPage({
         subtitle={`${nice(cartsCheckoutClickedN)} carrelli (${nice(checkoutClicks)} clic)`}
       />
       <Kpi
-        title="Abbandono Funnel"
-        value={pct(sales.unpaidCheckoutRate)}
-        subtitle={`Drop-off: ${checkoutClickRate !== null ? pct(1 - checkoutClickRate) : "—"}`}
+        title="Checkout chiusi senza pagamento"
+        value={pct(insights.checkoutCohort.definitiveCloseRate)}
+        subtitle={`${nice(insights.checkoutCohort.definitiveClosedUnpaid)} su ${nice(insights.checkoutCohort.stripeCheckoutsStarted)} tentativi Stripe`}
       />
     </div>
 
     {/* Device */}
     <div className="rounded-2xl sm:rounded-3xl border border-neutral-200 bg-white p-3.5 sm:p-4 shadow-sm min-w-0 max-w-full overflow-hidden">
       <div className="text-xs sm:text-sm font-extrabold text-neutral-900">
-        Device (pageviews, unici, sessioni, conv, tempo pagamento)
+        Dispositivi · visite, ordini e tempo di pagamento
       </div>
 
       <div className="mt-2.5 grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-3">
@@ -644,7 +619,7 @@ export default async function AdminMetricsPage({
                 <Row label="Sessioni" value={nice(ss)} />
                 <Row label="Pag/sess" value={pps !== null ? String(round1(pps)) : "—"} />
                 <Row label="Ordini" value={nice(purchases)} />
-                <Row label="Conv" value={pct(convDev)} />
+                <Row label="Ordini / sessioni" value={pct(convDev)} />
                 <Row label="T. pag." value={msToNice(avgPayDev)} />
               </div>
             </div>

@@ -292,7 +292,7 @@ export async function POST(req: Request) {
           userAgent,
           paymentProvider: "stripe",
           events: { create: [
-            checkoutAudienceEvent(analyticsExcluded, analyticsContext),
+            checkoutAudienceEvent(analyticsExcluded, analyticsExcluded ? orderAnalyticsContext(req, true) : analyticsContext),
             ...(analyticsContext ? [{ type: "ANALYTICS_CONTEXT", metaJson: JSON.stringify(analyticsContext) }] : []),
           ] },
           promotionCode: pricing.promotionApplied?.code ?? null,

@@ -3,8 +3,11 @@ import { closedCheckoutWhere } from "@/lib/server/checkoutMetrics";
 import Link from "next/link";
 import CountryFlag from "@/components/CountryFlag";
 import ChoroplethChart from "@/components/charts/ChoroplethChart";
-import { SITE_ANALYTICS_FILTER } from "@/lib/server/analyticsFilters";
-import { readCommercialFunnel } from "@/lib/server/commercialFunnel";
+import { isSitePage } from "@/lib/analytics/acquisition";
+import { readBehaviorEvents, readCommerceInsights } from "@/lib/server/commerceInsights";
+import { trafficScope } from "@/lib/analytics/traffic";
+import TrafficScopeLinks from "../_components/TrafficScopeLinks";
+import { dashboardCommerceFunnel } from "@/lib/server/commercialFunnel";
 import CommercialFunnelCard from "./CommercialFunnelCard";
 
 import { prisma } from "@/lib/server/prisma";
@@ -229,6 +232,7 @@ export default async function AdminDashboard({
 }) {
 
   const sp = (await searchParams) ?? {};
+  const traffic = trafficScope(typeof sp.traffic === "string" ? sp.traffic : sp.traffic?.[0]);
 
   const startParam = Array.isArray(sp.start) ? sp.start[0] : sp.start;
 
@@ -255,6 +259,8 @@ export default async function AdminDashboard({
 
 
   const { start, endExclusive, startISO, endISO } = metricsPeriod(startParam, endParam, new Date(), ADMIN_REPORT_LOOKBACK_DAYS);
+  const { startMonthDate, endMonthDate } = metricsMonthWindow(startISO, endISO);
+  const voucherCheckouts = readVoucherCheckouts(prisma, startMonthDate, endMonthDate);
 
   const PAID_LIKE = [
 
@@ -272,18 +278,9 @@ export default async function AdminDashboard({
 
   ] as const;
 
-  const siteEvents = prisma.analyticsEvent.findMany({
-    where: {
-      createdAt: { gte: start, lt: endExclusive },
-      type: { in: ["page_view", "product_view"] },
-      isInternal: false,
-      env: "prod",
-      ...SITE_ANALYTICS_FILTER,
-    },
-    select: {
-      type: true, createdAt: true, visitorId: true, sessionId: true, path: true, productKey: true, data: true,
-    },
-  }).then((events) => events);
+  const behavior = readBehaviorEvents(prisma, start, endExclusive, traffic);
+  const siteEvents = behavior.then((events) => events.filter((event) =>
+    (event.type === "page_view" || event.type === "product_view") && isSitePage(event.path)));
 
   const [
 
@@ -295,11 +292,10 @@ export default async function AdminDashboard({
 
     canceledOrders,
 
-    checkoutCanceled,
 
     analyticsEvents,
 
-    commercialFunnel,
+    insights,
 
     topPurchasedProduct,
 
@@ -336,10 +332,9 @@ export default async function AdminDashboard({
 
     prisma.order.count({ where: { createdAt: { gte: start, lt: endExclusive }, status: "ANNULLATO", orderNumber: { not: null }, isTest: false } }),
 
-    prisma.order.count({ where: closedCheckoutWhere(start, endExclusive) }),
 
     siteEvents,
-    readCommercialFunnel(prisma, { start, endExclusive, startISO, endISO }, siteEvents),
+    readCommerceInsights(prisma, start, endExclusive, traffic, voucherCheckouts, behavior),
 
     // 2. Prodotto più comprato (titolo)
 
@@ -479,7 +474,7 @@ export default async function AdminDashboard({
 
       by: ["countryCode"],
 
-      where: closedCheckoutWhere(start, endExclusive),
+      where: closedCheckoutWhere(start, endExclusive, traffic),
 
       _count: { id: true },
 
@@ -724,8 +719,6 @@ export default async function AdminDashboard({
 
 
   // Load Store Settings, Monthly Orders/Vouchers and Leonardo Overrides
-  const { startMonthDate, endMonthDate } = metricsMonthWindow(startISO, endISO);
-  const voucherCheckouts = readVoucherCheckouts(prisma, startMonthDate, endMonthDate);
   const [voucherRows, sales, storeSettings, overridesRow, financeLedger] = await Promise.all([
     voucherCheckouts,
     readSalesMetrics(prisma, start, endExclusive, undefined, voucherCheckouts),
@@ -734,8 +727,9 @@ export default async function AdminDashboard({
     readFinanceLedger(prisma, { start: startMonthDate, endExclusive: endMonthDate }, voucherCheckouts),
   ]);
 
-  const vouchers = summarizeVoucherCheckouts(voucherRows, start, endExclusive);
-  const conversion = salesConversion(sales.paidOrders, uniqueSessionsCount);
+  const vouchers = summarizeVoucherCheckouts(voucherRows, start, endExclusive, traffic);
+  const commercialFunnel = dashboardCommerceFunnel(insights);
+  const conversion = salesConversion(commercialFunnel.purchase, commercialFunnel.sessions);
   const vatRatePercent = storeSettings.vatRatePercent;
   const overrides = overridesRow ? JSON.parse(overridesRow.value) : {};
 
@@ -853,12 +847,13 @@ export default async function AdminDashboard({
 
 
 
-  const trendRows = await readDashboardTrend(prisma, start, endExclusive, marketFilter, PAID_LIKE, vouchers);
+  const trendRows = await readDashboardTrend(prisma, start, endExclusive, marketFilter, PAID_LIKE, vouchers, traffic,
+    marketFilter ? undefined : insights.checkoutCohort.closedByCreationDay);
   const maxPaidGross = Math.max(1, ...trendRows.map((row) => row.paidGrossCents));
 
   function getMarketQuery(marketCode?: string) {
 
-    const q: Record<string, string> = {};
+    const q: Record<string, string> = { traffic };
 
     if (startParam) q.start = startParam;
 
@@ -876,7 +871,7 @@ export default async function AdminDashboard({
 
   function getPurchasedCountryQuery(countryCode?: string) {
 
-    const q: Record<string, string> = {};
+    const q: Record<string, string> = { traffic };
 
     if (startParam) q.start = startParam;
 
@@ -978,7 +973,7 @@ export default async function AdminDashboard({
 
           <Link
 
-            href={`/api/admin/report/dashboard.json?start=${startISO}&end=${endISO}`}
+            href={`/api/admin/report/dashboard.json?start=${startISO}&end=${endISO}&traffic=${traffic}`}
 
             className="w-full sm:w-auto inline-flex items-center justify-center rounded-xl border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-900 hover:bg-neutral-50 shadow-sm transition-all"
 
@@ -995,6 +990,7 @@ export default async function AdminDashboard({
 
 
       <RangePicker startISO={startISO} endISO={endISO} />
+      <TrafficScopeLinks scope={traffic} params={sp} />
 
       <CommercialFunnelCard funnel={commercialFunnel} />
       {/* KPI Principali */}
@@ -1239,7 +1235,7 @@ export default async function AdminDashboard({
 
               hint="Annullati, scaduti o falliti"
 
-              value={String(checkoutCanceled + vouchers.closed.length)}
+              value={String(insights.checkoutCohort.definitiveClosedUnpaid)}
 
               tooltip="Checkout Stripe creati nel periodo e chiusi senza pagamento: annullati, scaduti o falliti. Un annullamento resta contato anche dopo la scadenza della sessione. Ogni checkout conta una volta; prove e checkout ancora in attesa sono esclusi."
 
@@ -1268,8 +1264,8 @@ export default async function AdminDashboard({
       <Section title="Finanza" subtitle="Ricavi pagati, fee, rimborsi e medie nel periodo.">
 
         <div className="mb-3 grid gap-3 sm:grid-cols-2">
-          <StatCard title="Conversione vendite" value={conversion === null ? "—" : `${(conversion * 100).toFixed(1)}%`}
-            hint={`${sales.paidOrders} vendite pagate / ${uniqueSessionsCount} sessioni misurate`} />
+          <StatCard title="Conversione ecommerce" value={conversion === null ? "—" : `${(conversion * 100).toFixed(3)}%`}
+            hint={`${commercialFunnel.purchase} sessioni con acquisto / ${commercialFunnel.sessions} sessioni misurate`} />
           <StatCard title="Tempo medio pagamento" value={sales.avgPaymentMs === null ? "—" : `${Math.round(sales.avgPaymentMs / 1000)} s`}
             hint={`${sales.paymentSamples} pagamenti, dal checkout alla conferma`} />
         </div>
@@ -1496,7 +1492,7 @@ export default async function AdminDashboard({
 
       {/* Trend */}
 
-      <Section title="Trend" subtitle="Ordini e checkout chiusi senza pagamento per giorno. Le prove del browser sono visibili a parte.">
+      <Section title="Trend" subtitle="Ordini e checkout chiusi senza pagamento per giorno.">
 
         <div className="overflow-x-auto">
 
@@ -1512,7 +1508,7 @@ export default async function AdminDashboard({
 
                 <th className="py-1 pr-4">Pagati</th>
                 <th className="py-1 pr-4">Checkout chiusi</th>
-                <th className="py-1 pr-4">Prove browser escluse</th>
+                {traffic === "all" && <th className="py-1 pr-4">Di cui interni</th>}
 
                 <th className="py-1 pr-4">Fatturato (pagati)</th>
 
@@ -1540,7 +1536,7 @@ export default async function AdminDashboard({
 
                     <td className="py-1 pr-4 text-neutral-700">{r.paidOrders}</td>
                     <td className="py-1 pr-4 text-neutral-700">{r.closedCheckouts}</td>
-                    <td className="py-1 pr-4 text-neutral-500">{r.excludedCheckouts}</td>
+                    {traffic === "all" && <td className="py-1 pr-4 text-neutral-500">{r.excludedCheckouts}</td>}
 
                     <td className="py-1 pr-4 font-extrabold text-neutral-900">
 

@@ -34,7 +34,7 @@ export function tastingPayment(
   };
 }
 
-function readPaymentSnapshot(payload: string | null) {
+export function readPaymentSnapshot(payload: string | null) {
   try {
     const snapshot = JSON.parse(payload ?? "null");
     if (!snapshot || typeof snapshot !== "object") return null;

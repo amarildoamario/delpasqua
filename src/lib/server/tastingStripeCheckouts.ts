@@ -1,7 +1,9 @@
 import type { PrismaClient } from "@/generated/prisma";
 import type { V6OrderInput } from "./metricsAnalyticsV6";
+import { readTastingBookingTraffic } from "./tastingTraffic";
+import { readPaymentSnapshot } from "./tastingLedger";
 
-type CheckoutDb = Partial<Pick<PrismaClient, "tastingBooking" | "stripeWebhookEvent">>;
+type CheckoutDb = Partial<Pick<PrismaClient, "tastingBooking" | "stripeWebhookEvent" | "analyticsEvent">>;
 
 export async function readTastingStripeCheckouts(
   db: CheckoutDb, vouchers: V6OrderInput[], start: Date, endExclusive: Date,
@@ -14,6 +16,7 @@ export async function readTastingStripeCheckouts(
     },
     select: { id: true, stripeSessionId: true, createdAt: true, updatedAt: true, status: true },
   }) : [];
+  const internalIds = new Set(bookings.length ? await readTastingBookingTraffic(db, start, endExclusive) : []);
   const checkouts: V6OrderInput[] = [
     ...vouchers.filter(({ createdAt }) => createdAt >= start && createdAt < endExclusive),
     ...bookings.map((booking): V6OrderInput => ({
@@ -24,6 +27,7 @@ export async function readTastingStripeCheckouts(
       updatedAt: booking.updatedAt,
       status: booking.status === "CANCELED" ? "ANNULLATO" : undefined,
       isTest: false,
+      internal: internalIds.has(booking.id),
       paidAt: null,
       events: [],
     })),
@@ -54,6 +58,8 @@ export async function readTastingStripeCheckouts(
     const checkout = event.sessionId ? bySession.get(event.sessionId) : undefined;
     if (!checkout) continue;
     const createdAt = new Date(event.created * 1000);
+    const snapshot = readPaymentSnapshot(event.payloadSnippet);
+    if (checkout.channel === "tasting" && snapshot?.grossCents !== undefined) checkout.totalCents = snapshot.grossCents;
     if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
       checkout.events.push({
         metaJson: null, createdAt, type: event.type === "checkout.session.expired" ? "ORDER_EXPIRED" : "STRIPE_SESSION_FAILED",
@@ -61,7 +67,7 @@ export async function readTastingStripeCheckouts(
     } else if (checkout.channel === "tasting" && !checkout.paidAt && event.paymentIntentId) {
       // Older completions only recorded the payment intent. A later async
       // outcome distinguishes a pending legacy completion from a payment.
-      const explicitStatus = /"paymentStatus"\s*:\s*"([^"]+)"/.exec(event.payloadSnippet ?? "")?.[1];
+      const explicitStatus = snapshot?.paymentStatus;
       if (event.type === "checkout.session.async_payment_succeeded" || explicitStatus === "paid" ||
         (!explicitStatus && !asyncSessions.has(event.sessionId))) checkout.paidAt = createdAt;
     }

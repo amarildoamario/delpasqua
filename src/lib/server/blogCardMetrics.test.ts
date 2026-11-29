@@ -49,12 +49,12 @@ test("matches the funnel across Rome midnight for index, category and article se
   assert.equal(report.introductionDate, "2026-11-20");
   assert.equal(report.trackingStartsAt, "2026-11-19T23:00:00.000Z");
   assert.deepEqual(report.periods.map((p) => [p.phase, p.startDate, p.endDate, p.blogSessions, p.productSessions, p.rate]), [
-    ["before", "2026-11-18", "2026-11-19", 5, 2, 0.4],
+    ["before", "2026-11-18", "2026-11-19", 5, 3, 0.6],
     ["after", "2026-11-20", "2026-11-20", 1, 1, 1],
   ]);
   assert.equal(report.totalBlogSessions, 6);
-  assert.equal(report.totalProductSessions, 3);
-  assert.equal(report.changePercentagePoints, 60);
+  assert.equal(report.totalProductSessions, 4);
+  assert.equal(report.changePercentagePoints, 40);
 });
 
 test("counts direct clicks apart from page views and limits both breakdowns to the selected scope", () => {
@@ -69,6 +69,7 @@ test("counts direct clicks apart from page views and limits both breakdowns to t
   ]);
   assert.deepEqual(report.clicksByPosition, { title: 2, after_first_paragraph: 1, end: 1 });
   assert.equal(report.totalClicks, 4);
+  assert.equal(report.sessionsWithCardClick, 1);
   assert.equal(report.articles.find((a) => a.id === "ric-9")?.clicks, 4);
   assert.equal(report.periods.length, 2);
   assert.equal(report.periods[1].rate, null);

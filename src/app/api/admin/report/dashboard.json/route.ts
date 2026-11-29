@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import { getClientIpFromHeaders, requireAdminApi } from "@/lib/server/adminAuth";
 import { rateLimit } from "@/lib/server/rateLimit";
 import { buildUnifiedAdminReport } from "@/lib/server/unifiedReportExport";
+import { trafficScope } from "@/lib/analytics/traffic";
 
 export async function GET(req: Request) {
   // Admin-only
@@ -23,14 +24,12 @@ export async function GET(req: Request) {
 
   const startParam = url.searchParams.get("start") ?? undefined;
   const endParam = url.searchParams.get("end") ?? undefined;
-  const internalRaw = (url.searchParams.get("internal") ?? "").toLowerCase();
-  const includeInternal =
-    internalRaw === "1" || internalRaw === "true" || internalRaw === "yes" || internalRaw === "on";
+  const traffic = trafficScope(url.searchParams.get("traffic"), url.searchParams.get("internal"));
 
   const { payload, startISO, endISO } = await buildUnifiedAdminReport({
     startParam,
     endParam,
-    includeInternal,
+    traffic,
   });
 
   const filename = `dashboard_report_${startISO}__${endISO}.json`;

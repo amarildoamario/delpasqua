@@ -1,8 +1,11 @@
 import type { PrismaClient } from "@/generated/prisma";
+import type { TrafficScope } from "@/lib/analytics/traffic";
+import { checkoutMatchesScope } from "./checkoutAudience";
+import { readInternalVoucherCheckouts } from "./tastingTraffic";
 import { VOUCHER_TEST_AMOUNT_CENTS } from "./voucherTest";
 
 export async function readVoucherCheckouts(
-  db: Partial<Pick<PrismaClient, "tastingVoucherCheckout">>,
+  db: Partial<Pick<PrismaClient, "tastingVoucherCheckout" | "analyticsEvent">>,
   start: Date,
   endExclusive: Date,
 ) {
@@ -13,12 +16,12 @@ export async function readVoucherCheckouts(
       livemode: true,
       proposal: { totalCents: { not: VOUCHER_TEST_AMOUNT_CENTS } },
       AND: [
-        { OR: [{ internal: false, voucher: null }, { voucher: { isTest: false, totalCents: { not: VOUCHER_TEST_AMOUNT_CENTS } } }] },
+        { OR: [{ voucher: null }, { voucher: { isTest: false, totalCents: { not: VOUCHER_TEST_AMOUNT_CENTS } } }] },
         { OR: [{ createdAt: range }, { voucher: { paidAt: range } }] },
       ],
     },
     select: {
-      id: true, createdAt: true, failedAt: true, stripeSessionId: true,
+      id: true, createdAt: true, failedAt: true, stripeSessionId: true, internal: true,
       proposal: { select: { id: true, tastingTitle: true, totalCents: true } },
       voucher: { select: { email: true, fullName: true, paidAt: true, totalCents: true, stripePaymentIntentId: true } },
     },
@@ -27,7 +30,8 @@ export async function readVoucherCheckouts(
     if (typeof error === "object" && error !== null && "code" in error && error.code === "P2021") return [];
     throw error;
   });
-  return checkouts.map(({ id, createdAt, failedAt, stripeSessionId, proposal, voucher }) => ({
+  const internalByHistory = await readInternalVoucherCheckouts(db, checkouts.filter((row) => row.internal === false).map((row) => row.id));
+  return checkouts.map(({ id, createdAt, failedAt, stripeSessionId, internal, proposal, voucher }) => ({
     id: `voucher:${id}`,
     proposalId: proposal.id,
     tastingTitle: proposal.tastingTitle,
@@ -40,6 +44,7 @@ export async function readVoucherCheckouts(
     email: voucher?.email ?? null,
     fullName: voucher?.fullName ?? null,
     isTest: false,
+    internal: Boolean(internal || internalByHistory.has(id)),
     userAgent: null,
     events: [],
     channel: "voucher" as const,
@@ -62,8 +67,9 @@ export function summarizeVoucherCheckouts(
   checkouts: Awaited<ReturnType<typeof readVoucherCheckouts>>,
   start: Date,
   endExclusive: Date,
+  scope: TrafficScope = "commercial",
 ) {
-  const started = checkouts.filter(({ createdAt }) => createdAt >= start && createdAt < endExclusive);
+  const started = checkouts.filter((row) => row.createdAt >= start && row.createdAt < endExclusive && checkoutMatchesScope(row, scope));
   const paid = paidVouchersInPeriod(checkouts, start, endExclusive);
   return {
     started,

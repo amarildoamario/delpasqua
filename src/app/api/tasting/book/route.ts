@@ -8,6 +8,7 @@ import { getTastingTypes } from "@/lib/tasting/slots";
 import { sendTastingBookingAdminEmail } from "@/lib/server/tastingEmail";
 import { rateLimitOrThrow } from "@/lib/server/rateLimit";
 import { enforceBodyLimit } from "@/lib/server/bodyLimit";
+import { tastingBookingTraffic } from "@/lib/server/tastingTraffic";
 import {
   findRedeemableVoucher, voucherBookingTimes, VoucherBookingError, VoucherCodeInput,
 } from "@/lib/server/tastingVoucherRedemption";
@@ -113,6 +114,7 @@ export async function POST(req: Request) {
   }
 
     // ✅ Preveniamo doppie prenotazioni per la stessa esatta fascia oraria (Overlap) tramite transazione con table lock pessimistico
+    const traffic = await tastingBookingTraffic(prisma, req);
     const booking = await prisma.$transaction(async (tx) => {
       // Lock di tabella esclusivo per impedire ad altre transazioni concorrenti di scrivere/controllare slot contemporaneamente
       await tx.$executeRaw`LOCK TABLE "TastingBooking" IN EXCLUSIVE MODE`;
@@ -147,7 +149,7 @@ export async function POST(req: Request) {
         slotEnd: times.slotEnd.toISOString(),
       });
 
-      return tx.tastingBooking.create({
+      const created = await tx.tastingBooking.create({
         data: {
           ...times,
           tastingType: voucher?.type.title ?? type.title,
@@ -174,6 +176,8 @@ export async function POST(req: Request) {
           notes: true,
         },
       });
+      if (traffic) await tx.analyticsEvent.create({ data: { ...traffic, orderId: created.id } });
+      return created;
     });
 
   const isPaid = type.id === "classica" || type.id === "intermedia";

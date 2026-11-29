@@ -112,8 +112,11 @@ test("financial ledger includes a cross-period shop payment and preserves the mo
   assert.equal(result.economics.fiscalBreakdown.stripeFeeCents, null);
   assert.equal(result.economics.fiscalBreakdown.refundCoverage, "orders_only");
   assert.equal(result.management.automaticGrossCents, 43490);
-  assert.equal(result.management.revenueCents, 37000);
-  assert.equal(result.managementAovCents, 12333);
+  assert.equal(result.management.revenueCents, 32195);
+  assert.equal(result.managementAovCents, 10732);
+  const fullMonth = { start: new Date("2026-10-31T23:00Z"), endExclusive: new Date("2026-11-30T23:00Z") };
+  const whole = summarizeFinanceLedger(await readFinanceLedger(db, fullMonth), fullMonth, overrides, 4);
+  assert.equal(whole.management.revenueCents, 37000);
   assert.deepEqual(result.revenueByCountry.map(({ country, revenueCents }) => [country, revenueCents]), [["IT", 36490], ["ND", 7000]]);
   assert.equal(result.daily.at(-1)?.revenueCents, 6490);
   assert.equal(overrides["2026-11"].manualGrossCents, 37000);

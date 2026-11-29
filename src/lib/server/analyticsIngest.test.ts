@@ -61,13 +61,15 @@ test("batches use one SQL call with parameterized data, with no read-before-writ
   assert.equal(JSON.parse(String(calls[0][0])).length, 30);
 });
 
-test("bot, internal, admin, test product and stale events cause zero database calls", async () => {
-  const bad = [event({ isInternal: true }), event({ path: "/en/admin/orders/" }),
+test("bot, admin, test product and stale events cause zero database calls", async () => {
+  const bad = [event({ path: "/en/admin/orders/" }),
     event({ productKey: "prodotto-test" }), event({ occurredAt: "2026-11-05T00:00:00Z" }),
     event({ env: "preview" })];
   const db = { $executeRaw: async () => { assert.fail("no query expected"); return 0; } };
   assert.equal(await saveAnalyticsBatch(db, bad, request(), now), 0);
   assert.equal(await saveAnalyticsBatch(db, [event()], request("HeadlessChrome"), now), 0);
+  const [untrustedFlag] = prepareAnalyticsEvents([event({ isInternal: true })], request(), now);
+  assert.equal(untrustedFlag.isInternal, false);
 });
 
 test("ingestion removes query strings and arbitrary data and preserves event time", () => {
@@ -125,10 +127,12 @@ test("permanently excluded cookies reject every event before database access", a
 });
 
 test("late batches check the persisted browser exclusion inside the ingestion query", async () => {
-  const db = { $executeRaw: async (sql: TemplateStringsArray) => {
-    assert.match(sql.join("?"), /WHERE NOT EXISTS/);
-    assert.match(sql.join("?"), /excluded\.id = 'ana-excluded-' \|\| e\.env \|\| '-' \|\| e\."visitorId"/);
-    assert.match(sql.join("?"), /excluded\.type = 'analytics_excluded' AND excluded\."isInternal" = true/);
+  const db = { $executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+    assert.match(sql.join("?"), /EXISTS/);
+    assert.match(sql.join("?"), /excluded\.id IN \('ana-excluded-' \|\| e\.env \|\| '-' \|\| e\."visitorId"/);
+    assert.match(sql.join("?"), /excluded\.type = \? AND excluded\."isInternal" = true/);
+    assert.equal(values[2], "analytics_excluded");
+    assert.match(sql.join("?"), /e\."effectiveInternal"/);
     return 0;
   } };
   assert.equal(await saveAnalyticsBatch(db, [event()], request(), now), 0);

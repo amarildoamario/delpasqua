@@ -1,6 +1,7 @@
 import { isSitePage } from "@/lib/analytics/acquisition";
 import { locales, localizedPathnames, type Locale } from "@/i18n/pathnames";
-import { excludedCheckout } from "./checkoutAudience";
+import { trafficScope, type TrafficScope } from "@/lib/analytics/traffic";
+import { CHECKOUT_INTERNAL, checkoutMatchesScope } from "./checkoutAudience";
 
 export type HistoricalCustomerRowInput = {
   email: string;
@@ -34,6 +35,7 @@ export type V6OrderInput = {
   refundCents?: number | null;
   refundedAt?: Date | null;
   isTest: boolean;
+  internal?: boolean;
   createdAt: Date;
   paidAt: Date | null;
   stripeCheckoutSessionId: string | null;
@@ -47,6 +49,7 @@ const stripeChannels = ["shop", "quote", "voucher", "tasting"] as const;
 const stripeOutcomeCounts = () => ({
   started: 0, openPending: 0, canceledReturnOpen: 0, expiredUnpaid: 0,
   failedUnpaid: 0, canceledUnpaid: 0, unknownClosedUnpaid: 0, paid: 0, recovered: 0,
+  missingAmount: 0,
   startedCents: 0, openPendingCents: 0, canceledReturnOpenCents: 0, expiredUnpaidCents: 0,
   failedUnpaidCents: 0, canceledUnpaidCents: 0, unknownClosedUnpaidCents: 0, paidCents: 0,
 });
@@ -123,9 +126,9 @@ export function canonicalizeSitePath(rawPath?: string | null): {
   return { rawPath: raw, canonicalPath, locale, pageCategory };
 }
 
-function orderContext(order: V6OrderInput, includeInternal: boolean): { visitorId: string; sessionId: string } | null {
+function orderContext(order: V6OrderInput, includeInternal: boolean): { visitorId: string; sessionId: string; cartId?: string } | null {
   for (const event of order.events) {
-    if (event.type && event.type !== "ANALYTICS_CONTEXT") continue;
+    if (event.type && event.type !== "ANALYTICS_CONTEXT" && (!includeInternal || event.type !== CHECKOUT_INTERNAL)) continue;
     try {
       const value = JSON.parse(event.metaJson ?? "null");
       if (
@@ -133,7 +136,7 @@ function orderContext(order: V6OrderInput, includeInternal: boolean): { visitorI
         typeof value.sessionId === "string" &&
         (includeInternal || value.env === "prod")
       ) {
-        return { visitorId: value.visitorId, sessionId: value.sessionId };
+        return { visitorId: value.visitorId, sessionId: value.sessionId, cartId: typeof value.cartId === "string" ? value.cartId : undefined };
       }
     } catch {
       /* Ignore malformed context */
@@ -159,6 +162,7 @@ export function computeFunnelsAndSeries(args: {
   endISO: string;
   now?: Date;
   includeInternal?: boolean;
+  traffic?: TrafficScope;
 }) {
   const {
     orders,
@@ -171,6 +175,7 @@ export function computeFunnelsAndSeries(args: {
     endISO,
     now = new Date(),
     includeInternal = false,
+    traffic = trafficScope(undefined, includeInternal),
   } = args;
 
   const inRange = (d: Date) => d >= start && d < endExclusive;
@@ -180,7 +185,7 @@ export function computeFunnelsAndSeries(args: {
   const uniqueOrders = [...new Map(orders.filter((o) => !o.isTest).map((o) => [o.id, o])).values()];
   const paidOrders = uniqueOrders.filter((o) => o.paidAt && inRange(o.paidAt));
   const createdOrders = uniqueOrders.filter(
-    (o) => o.channel !== "voucher" && o.channel !== "tasting" && inRange(o.createdAt) && !excludedCheckout(o),
+    (o) => o.channel !== "voucher" && o.channel !== "tasting" && inRange(o.createdAt) && checkoutMatchesScope(o, traffic),
   );
   const stripeCohort = new Map<string, V6OrderInput>();
   for (const checkout of [
@@ -190,7 +195,7 @@ export function computeFunnelsAndSeries(args: {
   ]) {
     const sessionId = checkout.stripeCheckoutSessionId;
     if (sessionId && !sessionId.startsWith("cs_test_") && !checkout.isTest && inRange(checkout.createdAt) &&
-      !excludedCheckout(checkout) && !stripeCohort.has(sessionId)) stripeCohort.set(sessionId, checkout);
+      checkoutMatchesScope(checkout, traffic) && !stripeCohort.has(sessionId)) stripeCohort.set(sessionId, checkout);
   }
 
   // Build session cohort S: sessions with at least one site page_view in [start, endExclusive)
@@ -424,16 +429,22 @@ export function computeFunnelsAndSeries(args: {
   }
 
   const blogToProductSessionIds = new Set<string>();
-  for (const [sid, blogAt] of blogSessionFirstAt.entries()) {
-    const prodAt = productDetailFirstAt.get(sid);
-    if (prodAt !== undefined && blogAt <= prodAt) {
-      blogToProductSessionIds.add(sid);
-    }
+  const firstProductAfterBlog = new Map<string, number>();
+  for (const event of events) {
+    const at = +event.createdAt;
+    const blogAt = blogSessionFirstAt.get(event.sessionId);
+    if (blogAt === undefined || at < blogAt || !inRange(event.createdAt) || at > +now) continue;
+    const productDetail = event.type === "product_view"
+      || (event.type === "page_view" && canonicalizeSitePath(event.path).pageCategory === "product_detail");
+    if (!productDetail) continue;
+    blogToProductSessionIds.add(event.sessionId);
+    firstProductAfterBlog.set(event.sessionId, Math.min(firstProductAfterBlog.get(event.sessionId) ?? Infinity, at));
   }
 
   // Link orders to cohort sessions and carts
   const checkoutStartedSessionSet = new Set<string>();
   const stripeCheckoutSessionSet = new Set<string>();
+  const storefrontStripeSessionSet = new Set<string>();
   let stripeCheckoutsWithSiteSession = 0;
   const purchasingSessionSet = new Set<string>();
   const paidCartSet = new Set<string>();
@@ -443,28 +454,30 @@ export function computeFunnelsAndSeries(args: {
 
   for (const order of createdOrders) {
     const ctx = orderContext(order, includeInternal);
-    if (ctx?.sessionId && cohortSessionIds.has(ctx.sessionId)) {
+    const first = ctx?.sessionId ? sessionFirstPageView.get(ctx.sessionId) : undefined;
+    if (ctx && first && first.createdAt <= order.createdAt) {
       checkoutStartedSessionSet.add(ctx.sessionId);
       if (order.stripeCheckoutSessionId && stripeCohort.get(order.stripeCheckoutSessionId) === order) {
         stripeCheckoutsWithSiteSession++;
         stripeCheckoutSessionSet.add(ctx.sessionId);
+        if (!order.quoteId && (!order.channel || order.channel === "storefront")) storefrontStripeSessionSet.add(ctx.sessionId);
       }
     }
   }
 
   for (const order of paidOrders) {
+    if (order.quoteId || (order.channel && order.channel !== "storefront") || !checkoutMatchesScope(order, traffic)) continue;
     const ctx = orderContext(order, includeInternal);
     const legacy = legacyPurchaseByOrder.get(order.id);
     const sid = ctx?.sessionId ?? legacy?.sessionId;
-    if (sid && cohortSessionIds.has(sid)) {
+    const first = sid ? sessionFirstPageView.get(sid) : undefined;
+    if (sid && first && first.createdAt <= order.paidAt!) {
       purchasingSessionSet.add(sid);
     }
-    if (legacy?.cartId && cartFirstAddAt.has(legacy.cartId)) {
-      paidCartSet.add(legacy.cartId);
-    } else if (sid && sessionCarts.has(sid)) {
-      for (const cid of sessionCarts.get(sid)!) {
-        if (cartFirstAddAt.has(cid)) paidCartSet.add(cid);
-      }
+    const explicitCart = ctx?.cartId ?? legacy?.cartId;
+    const carts = explicitCart ? [explicitCart] : [...(sid ? sessionCarts.get(sid) ?? [] : [])];
+    if (carts.length === 1 && (cartFirstAddAt.get(carts[0])?.at ?? Infinity) <= +order.createdAt) {
+      paidCartSet.add(carts[0]);
     }
   }
 
@@ -544,20 +557,22 @@ export function computeFunnelsAndSeries(args: {
   };
 
   // Checkout Cohort State Breakdown (P1: separare aperto, ritorno cancel_url, scaduto, fallito, annullato, pagato, recuperato)
-  const cancelReturnOrderIds = new Set(
-    events.filter((e) => e.type === "checkout_canceled" && e.orderId && inRange(e.createdAt)).map((e) => e.orderId!),
-  );
+  const cancelReturns = new Map(events.filter((e) => e.type === "checkout_canceled" && e.orderId && inRange(e.createdAt))
+    .map((e) => [e.orderId!, e]));
   const byChannel = { shop: stripeOutcomeCounts(), quote: stripeOutcomeCounts(), voucher: stripeOutcomeCounts(), tasting: stripeOutcomeCounts() };
   const totals = stripeOutcomeCounts();
-  const opportunityOutcomes = new Map<string, { paid: boolean; closedUnpaid: boolean; amountCents: number }>();
-  for (const order of stripeCohort.values()) {
+  const dailyClosed = new Map<string, { day: string; closed: number; internal: number }>();
+  const opportunityOutcomes = new Map<string, { channel: typeof stripeChannels[number]; paidAt: Date | null; closed: number; open: number; amountCents: number | null }>();
+  const shopCycles = new Map<string, string>();
+  for (const order of [...stripeCohort.values()].sort((a, b) => +a.createdAt - +b.createdAt || a.id.localeCompare(b.id))) {
     const channelKey = order.channel === "voucher" ? "voucher"
       : order.channel === "tasting" ? "tasting"
       : order.channel === "quote" || order.quoteId ? "quote"
       : "shop";
     const channel = byChannel[channelKey];
     const isPaidInWindow = Boolean(order.paidAt && order.paidAt < endExclusive);
-    const hasCancelReturn = cancelReturnOrderIds.has(order.id);
+    const cancelReturn = cancelReturns.get(order.id);
+    const hasCancelReturn = Boolean(cancelReturn && cancelReturn.createdAt >= order.createdAt);
     const hasExpiredEv = order.events.some(
       (ev) => ev.createdAt && ev.createdAt >= order.createdAt && ev.createdAt < endExclusive &&
         (ev.type === "ORDER_EXPIRED" || ev.toStatus === "SCADUTO"),
@@ -578,24 +593,45 @@ export function computeFunnelsAndSeries(args: {
       : hasExpiredEv ? "expiredUnpaid"
       : hasUnknownClosure ? "unknownClosedUnpaid"
       : hasCancelReturn ? "canceledReturnOpen" : "openPending";
-    const amountCents = Math.max(0, Math.round(order.totalCents ?? 0));
+    const amountCents = typeof order.totalCents === "number" && Number.isSafeInteger(order.totalCents) && order.totalCents >= 0
+      ? order.totalCents : null;
     const amountField = `${outcome}Cents` as const;
     for (const counts of [totals, channel]) {
       counts.started++;
       counts[outcome]++;
-      counts.startedCents += amountCents;
-      counts[amountField] += amountCents;
+      if (amountCents === null) counts.missingAmount++;
+      counts.startedCents += amountCents ?? 0;
+      counts[amountField] += amountCents ?? 0;
       if (isPaidInWindow && (hasCancelReturn || hasExpiredEv || hasFailedEv || hasCanceledEv || hasUnknownClosure)) counts.recovered++;
     }
-    const oppKey = order.quoteId ? `quote:${order.quoteId}`
-      : order.proposalId ? `proposal:${order.proposalId}`
-      : order.id;
-    const prevOpp = opportunityOutcomes.get(oppKey) ?? { paid: false, closedUnpaid: false, amountCents };
-    if (isPaidInWindow) prevOpp.paid = true;
-    else if (outcome === "failedUnpaid" || outcome === "canceledUnpaid" || outcome === "expiredUnpaid" || outcome === "unknownClosedUnpaid") {
-      prevOpp.closedUnpaid = true;
+    if (outcome === "expiredUnpaid" || outcome === "failedUnpaid" || outcome === "canceledUnpaid" || outcome === "unknownClosedUnpaid") {
+      const day = toRomeDateISO(order.createdAt);
+      const row = dailyClosed.get(day) ?? { day, closed: 0, internal: 0 };
+      row.closed++;
+      if (checkoutMatchesScope(order, "internal")) row.internal++;
+      dailyClosed.set(day, row);
     }
-    prevOpp.amountCents = Math.max(prevOpp.amountCents, amountCents);
+    let oppKey = order.quoteId ? `quote:${order.quoteId}` : order.proposalId ? `proposal:${order.proposalId}` : order.id;
+    if (channelKey === "shop") {
+      const context = orderContext(order, includeInternal);
+      const sid = context?.sessionId ?? cancelReturn?.sessionId;
+      const linkedCancel = !context || cancelReturn?.sessionId === context.sessionId ? cancelReturn : undefined;
+      const cartId = context?.cartId ?? linkedCancel?.cartId;
+      if (sid && cartId) {
+        const key = JSON.stringify([sid, cartId]);
+        const previousKey = shopCycles.get(key);
+        const previous = previousKey ? opportunityOutcomes.get(previousKey) : undefined;
+        if (previous && previousKey && (!previous.paidAt || (!isPaidInWindow && order.createdAt < previous.paidAt))) {
+          oppKey = previousKey;
+        }
+        shopCycles.set(key, oppKey);
+      }
+    }
+    const prevOpp = opportunityOutcomes.get(oppKey) ?? { channel: channelKey, paidAt: null, closed: 0, open: 0, amountCents };
+    if (isPaidInWindow) prevOpp.paidAt = order.paidAt;
+    else if (outcome === "openPending" || outcome === "canceledReturnOpen") prevOpp.open++;
+    else prevOpp.closed++;
+    prevOpp.amountCents = amountCents;
     opportunityOutcomes.set(oppKey, prevOpp);
   }
 
@@ -607,11 +643,10 @@ export function computeFunnelsAndSeries(args: {
   const definitiveClosedUnpaid = definitiveClosed(totals);
   const definitiveClosedUnpaidCents = definitiveClosedCents(totals);
   const uniqueOpportunitiesStarted = opportunityOutcomes.size;
-  const uniqueOpportunitiesPaid = [...opportunityOutcomes.values()].filter((o) => o.paid).length;
-  const uniqueOpportunitiesSupersededByPaid = [...opportunityOutcomes.values()].filter((o) => o.paid && o.closedUnpaid).length;
-  const uniqueOpportunitiesClosedUnpaidCents = [...opportunityOutcomes.values()]
-    .filter((o) => !o.paid && o.closedUnpaid)
-    .reduce((sum, o) => sum + o.amountCents, 0);
+  const uniqueOpportunitiesPaid = [...opportunityOutcomes.values()].filter((o) => o.paidAt).length;
+  const uniqueOpportunitiesSupersededByPaid = [...opportunityOutcomes.values()].filter((o) => o.paidAt && o.closed > 0).length;
+  const closedOpportunities = [...opportunityOutcomes.values()].filter((o) => !o.paidAt && !o.open && o.closed > 0);
+  const uniqueOpportunitiesClosedUnpaidCents = closedOpportunities.reduce((sum, o) => sum + (o.amountCents ?? 0), 0);
 
   const checkoutCohort = {
     ordersCreated: createdOrders.length,
@@ -621,6 +656,7 @@ export function computeFunnelsAndSeries(args: {
     stripeCheckoutsWithSiteSession,
     stripeCheckoutsWithoutSiteSession: totals.started - stripeCheckoutsWithSiteSession,
     siteSessionsWithStripeCheckout: stripeCheckoutSessionSet.size,
+    storefrontSessionsWithStripeCheckout: storefrontStripeSessionSet.size,
     openPending: totals.openPending,
     canceledReturnOpen: totals.canceledReturnOpen,
     expiredUnpaid: totals.expiredUnpaid,
@@ -633,6 +669,8 @@ export function computeFunnelsAndSeries(args: {
     paidRate: totals.started > 0 ? totals.paid / totals.started : null,
     definitiveCloseRate: totals.started > 0 ? definitiveClosedUnpaid / totals.started : null,
     unpaidAtObservationRate: totals.started > 0 ? (totals.started - totals.paid) / totals.started : null,
+    checkoutsWithoutAmount: totals.missingAmount,
+    closedByCreationDay: [...dailyClosed.values()].sort((a, b) => a.day.localeCompare(b.day)),
     amountsCents: {
       started: totals.startedCents,
       paid: totals.paidCents,
@@ -654,9 +692,17 @@ export function computeFunnelsAndSeries(args: {
     opportunities: {
       uniqueStarted: uniqueOpportunitiesStarted,
       uniquePaid: uniqueOpportunitiesPaid,
+      uniqueOpen: uniqueOpportunitiesStarted - uniqueOpportunitiesPaid - closedOpportunities.length,
+      uniqueClosedUnpaid: closedOpportunities.length,
+      additionalAttempts: totals.started - uniqueOpportunitiesStarted,
       supersededAfterClosedAttempt: uniqueOpportunitiesSupersededByPaid,
       closedUnpaidCents: uniqueOpportunitiesClosedUnpaidCents,
+      closedUnpaidWithoutAmount: closedOpportunities.filter((o) => o.amountCents === null).length,
       closedUnpaidEur: centsEur(uniqueOpportunitiesClosedUnpaidCents),
+      byChannel: stripeChannels.map((key) => ({
+        channel: key,
+        closedUnpaid: closedOpportunities.filter((o) => o.channel === key).length,
+      })),
     },
     byChannel: stripeChannels.map((channel) => {
       const c = byChannel[channel];
@@ -674,6 +720,7 @@ export function computeFunnelsAndSeries(args: {
         paid: c.paid,
         recovered: c.recovered,
         definitiveClosedUnpaid: definitiveClosed(c),
+        checkoutsWithoutAmount: c.missingAmount,
         startedCents: c.startedCents,
         paidCents: c.paidCents,
         openCents,
@@ -944,23 +991,20 @@ export function computeFunnelsAndSeries(args: {
   // Forecast / Baseline on complete calendar days (Section 9 & V7 Section 10)
   const completeDayRows = daily.filter((d) => !d.isPartial && d.isObserved);
   const completeDaysN = completeDayRows.length;
-  const completeSessionsSum = completeDayRows.reduce((s, d) => s + d.sessions, 0);
-  const completeOrdersSum = completeDayRows.reduce((s, d) => s + d.paidOrders, 0);
-  const avgDailySessions = completeDaysN > 0 ? +(completeSessionsSum / completeDaysN).toFixed(2) : null;
-  const projected30dSessionsBaseline = avgDailySessions !== null ? Math.round(avgDailySessions * 30) : null;
-
   const operationalDayRows = completeDayRows.filter((d) => d.date >= SITE_LAUNCH_DATE);
   const operationalDaysN = operationalDayRows.length;
   const operationalSessionsSum = operationalDayRows.reduce((s, d) => s + d.sessions, 0);
+  const operationalOrdersSum = operationalDayRows.reduce((s, d) => s + d.paidOrders, 0);
   const operationalAvgSessions = operationalDaysN > 0 ? +(operationalSessionsSum / operationalDaysN).toFixed(2) : null;
   const operationalProjected30d = operationalDaysN > 0 ? +((operationalSessionsSum / operationalDaysN) * 30).toFixed(2) : null;
 
   const forecasts = {
     completeDaysSample: completeDaysN,
-    trafficBaseline: avgDailySessions !== null ? {
-      avgSessionsPerCompleteDay: avgDailySessions,
-      projected30dSessionsAtConstantPace: projected30dSessionsBaseline,
-      note: "Proiezione lineare a ritmo costante sui giorni completi osservati nel periodo selezionato; non e una stima della crescita SEO.",
+    completeOperationalDaysSample: operationalDaysN,
+    trafficBaseline: operationalAvgSessions !== null ? {
+      avgSessionsPerCompleteDay: operationalAvgSessions,
+      projected30dSessionsAtConstantPace: Math.round(operationalSessionsSum / operationalDaysN * 30),
+      note: "Proiezione a ritmo costante sui giorni completi dal lancio nel periodo selezionato.",
     } : null,
     operationalBaseline: operationalDaysN > 0 ? {
       launchDate: SITE_LAUNCH_DATE,
@@ -971,10 +1015,10 @@ export function computeFunnelsAndSeries(args: {
       note: `Baseline operativa sui soli giorni completi dal lancio (${SITE_LAUNCH_DATE}), inclusi eventuali giorni a zero visite.`,
     } : null,
     trafficGrowthEstimate: null,
-    trafficGrowthStatus: completeDaysN < 14 ? "insufficient_history" : "requires_previous_period_comparison",
-    orderBaseline: completeDaysN > 0 ? {
-      observedPaidOrdersInCompleteDays: completeOrdersSum,
-      avgOrdersPerCompleteDay: +(completeOrdersSum / completeDaysN).toFixed(3),
+    trafficGrowthStatus: operationalDaysN < 14 ? "insufficient_history" : "requires_previous_period_comparison",
+    orderBaseline: operationalDaysN > 0 ? {
+      observedPaidOrdersInCompleteDays: operationalOrdersSum,
+      avgOrdersPerCompleteDay: +(operationalOrdersSum / operationalDaysN).toFixed(3),
       sampleWarning: paidOrders.length < 5 ? "Campione ordini ridotto: non proiettare lo scontrino o il tasso come stabili." : null,
     } : null,
     scenarioAssumptions: [],
@@ -988,7 +1032,7 @@ export function computeFunnelsAndSeries(args: {
 
   return {
     sessionFunnel,
-    blogCohort: { firstVisitAt: blogSessionFirstAt, productSessionIds: blogToProductSessionIds, productFirstAt: productDetailFirstAt },
+    blogCohort: { firstVisitAt: blogSessionFirstAt, productSessionIds: blogToProductSessionIds, productFirstAt: firstProductAfterBlog },
     cartFunnel,
     checkoutCohort,
     productFunnel,

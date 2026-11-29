@@ -51,7 +51,7 @@ async function startCheckout(req: Request, token: string) {
       quoteId: quote.id,
       origin: quoteAppOrigin(req),
       accept: true,
-      analytics: analyticsExcluded ? null : orderAnalyticsContext(req),
+      analytics: orderAnalyticsContext(req, analyticsExcluded),
       analyticsExcluded,
       userAgent: req.headers.get("user-agent"),
     });

@@ -84,6 +84,10 @@ export default function BlogCardMetrics({ report }: { report: ReturnType<typeof 
               <dt>Totale clic</dt>
               <dd className="tabular-nums">{report.totalClicks}</dd>
             </div>
+            <div className="flex justify-between gap-2 py-1.5">
+              <dt>Sessioni con almeno un clic</dt>
+              <dd className="tabular-nums">{report.sessionsWithCardClick}</dd>
+            </div>
             {BLOG_PRODUCT_POSITIONS.map((position) => (
               <div key={position} className="flex justify-between gap-2 py-1.5">
                 <dt>{positions[position]}</dt>

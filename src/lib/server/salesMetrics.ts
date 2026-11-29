@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/generated/prisma";
-import { CHECKOUT_AUDIENCE_TYPES, excludedCheckout } from "./checkoutAudience";
+import type { TrafficScope } from "@/lib/analytics/traffic";
+import { CHECKOUT_AUDIENCE_TYPES, checkoutMatchesScope, excludedCheckout } from "./checkoutAudience";
 import { readVoucherCheckouts } from "./voucherMetrics";
 import {
   normalizeCommercialTransactions,
@@ -21,6 +22,7 @@ export type SalesOrder = {
   quoteId?: string | null;
   status?: string;
   isTest: boolean;
+  internal?: boolean;
   createdAt: Date;
   paidAt: Date | null;
   refundedAt?: Date | null;
@@ -250,11 +252,13 @@ export function summarizeSales(
   start: Date,
   endExclusive: Date,
   sessionDevices?: ReadonlyMap<string, string>,
+  traffic: TrafficScope = "commercial",
 ) {
   const inPeriod = (date: Date | null) => date !== null && date >= start && date < endExclusive;
   const unique = [...new Map(orders.filter((order) => !order.isTest).map((order) => [order.id, order])).values()];
   const paid = unique.filter((order) => inPeriod(order.paidAt));
-  const started = unique.filter((order) => inPeriod(order.createdAt) && !excludedCheckout(order));
+  const started = unique.filter((order) => inPeriod(order.createdAt) &&
+    (traffic === "commercial" ? !excludedCheckout(order) : checkoutMatchesScope(order, traffic)));
   const unpaidCheckouts = started.filter((order) => order.paidAt === null).length;
   const quotePaidOrders = paid.filter((order) => Boolean(order.quoteId)).length;
   const voucherPaidOrders = paid.filter((order) => order.channel === "voucher").length;
@@ -375,6 +379,7 @@ export async function readSalesMetrics(
   endExclusive: Date,
   sessionDevices?: ReadonlyMap<string, string>,
   voucherCheckouts = readVoucherCheckouts(db, start, endExclusive),
+  traffic: TrafficScope = "commercial",
 ) {
   // One read replaces the former purchase/cart/device analytics queries. The
   // payment record exists even when no success page, JS or tracking cookie runs.
@@ -419,5 +424,5 @@ export async function readSalesMetrics(
       },
     },
   }), voucherCheckouts]);
-  return summarizeSales([...orders, ...vouchers], start, endExclusive, sessionDevices);
+  return summarizeSales([...orders, ...vouchers], start, endExclusive, sessionDevices, traffic);
 }

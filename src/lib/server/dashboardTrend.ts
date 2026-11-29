@@ -1,4 +1,5 @@
 import type { OrderStatus, PrismaClient } from "@/generated/prisma";
+import type { TrafficScope } from "@/lib/analytics/traffic";
 import { closedCheckoutWhere } from "./checkoutMetrics";
 import { toRomeDateISO } from "./metricsAnalyticsV6";
 import type { summarizeVoucherCheckouts } from "./voucherMetrics";
@@ -19,6 +20,8 @@ export async function readDashboardTrend(
   market: string | null,
   paidStatuses: readonly OrderStatus[],
   vouchers?: ReturnType<typeof summarizeVoucherCheckouts>,
+  traffic: TrafficScope = "commercial",
+  closedByCreationDay?: readonly { day: string; closed: number; internal: number }[],
 ) {
   const country = market ? { countryCode: market } : {};
   const paid = { in: [...paidStatuses] };
@@ -32,19 +35,18 @@ export async function readDashboardTrend(
       },
       select: { createdAt: true, orderNumber: true, status: true, totalCents: true },
     }),
-    db.order.findMany({
-      where: { ...closedCheckoutWhere(start, endExclusive), ...country },
+    closedByCreationDay ? Promise.resolve([]) : db.order.findMany({
+      where: { ...closedCheckoutWhere(start, endExclusive, traffic), ...country },
       select: { createdAt: true },
     }),
-    db.order.findMany({
+    !closedByCreationDay && traffic === "all" ? db.order.findMany({
       where: { ...closedCheckoutWhere(start, endExclusive, "internal"), ...country },
       select: { createdAt: true },
-    }),
+    }) : Promise.resolve([]),
   ]);
 
   const rows = new Map<string, TrendRow>();
-  function rowFor(date: Date) {
-    const day = toRomeDateISO(date);
+  function rowFor(day: string) {
     const existing = rows.get(day);
     if (existing) return existing;
     const row = { day, orders: 0, paidOrders: 0, paidGrossCents: 0, closedCheckouts: 0, excludedCheckouts: 0 };
@@ -53,23 +55,28 @@ export async function readDashboardTrend(
   }
 
   for (const order of orders) {
-    const row = rowFor(order.createdAt);
+    const row = rowFor(toRomeDateISO(order.createdAt));
     if (order.orderNumber !== null) row.orders++;
     if (paidStatuses.includes(order.status)) {
       row.paidOrders++;
       row.paidGrossCents += order.totalCents;
     }
   }
-  for (const checkout of closed) rowFor(checkout.createdAt).closedCheckouts++;
-  for (const checkout of excluded) rowFor(checkout.createdAt).excludedCheckouts++;
+  for (const checkout of closed) rowFor(toRomeDateISO(checkout.createdAt)).closedCheckouts++;
+  for (const checkout of excluded) rowFor(toRomeDateISO(checkout.createdAt)).excludedCheckouts++;
+  for (const date of closedByCreationDay ?? []) {
+    const row = rowFor(date.day);
+    row.closedCheckouts = date.closed;
+    if (traffic === "all") row.excludedCheckouts = date.internal;
+  }
   if (!market && vouchers) {
     for (const voucher of vouchers.paid) {
-      const row = rowFor(voucher.paidAt);
+      const row = rowFor(toRomeDateISO(voucher.paidAt));
       row.orders++;
       row.paidOrders++;
       row.paidGrossCents += voucher.totalCents;
     }
-    for (const checkout of vouchers.closed) rowFor(checkout.createdAt).closedCheckouts++;
+    if (!closedByCreationDay) for (const checkout of vouchers.closed) rowFor(toRomeDateISO(checkout.createdAt)).closedCheckouts++;
   }
 
   return [...rows.values()].sort((a, b) => a.day.localeCompare(b.day));

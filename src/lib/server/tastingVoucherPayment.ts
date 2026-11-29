@@ -76,7 +76,7 @@ export function voucherEmailAllowed(isTest: boolean, email: string) {
     process.env.VOUCHER_TEST_EMAIL?.trim().toLowerCase() === email.trim().toLowerCase());
 }
 
-export async function startVoucherCheckout(proposalId: string, internal: boolean, origin: string) {
+export async function startVoucherCheckout(proposalId: string, internal: boolean, origin: string, traffic?: ReturnType<typeof checkoutTrafficIdentity>) {
   const mode = voucherCheckoutMode();
   if (!mode) throw new VoucherCheckoutError("unavailable");
   const livemode = mode === "live";
@@ -102,7 +102,10 @@ export async function startVoucherCheckout(proposalId: string, internal: boolean
       if (previous && !previous.failedAt) {
         const session = await stripe.checkout.sessions.retrieve(previous.stripeSessionId);
         if (session.status === "open") {
-          if (session.url && session.metadata?.vatRate === String(TASTING_VAT_PERCENT) && session.total_details?.amount_tax) return session.url;
+          if (session.url && session.metadata?.vatRate === String(TASTING_VAT_PERCENT) && session.total_details?.amount_tax) {
+            if (traffic) await recordVoucherCheckoutTraffic(tx, previous.id, traffic, false);
+            return session.url;
+          }
           await stripe.checkout.sessions.expire(previous.stripeSessionId);
         } else if (session.status !== "expired") {
           throw new VoucherCheckoutError("processing", previous.id);
@@ -140,6 +143,7 @@ export async function startVoucherCheckout(proposalId: string, internal: boolean
       await tx.tastingVoucherCheckout.create({
         data: { id, proposalId, stripeSessionId: session.id, internal, livemode: session.livemode },
       });
+      if (traffic) await recordVoucherCheckoutTraffic(tx, id, traffic, true);
       return session.url;
     }, { timeout: 30_000 });
     return url;
@@ -203,3 +207,4 @@ export async function processVoucherCheckoutEvent(event: {
     return enqueueEmail;
   });
 }
+import { recordVoucherCheckoutTraffic, type checkoutTrafficIdentity } from "./tastingTraffic";

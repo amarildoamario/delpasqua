@@ -1,9 +1,9 @@
 import { Card, CardContent, CardFooter, CardHeader } from "@/components/ui/card";
 import { FunnelChart } from "@/components/ui/charts";
-import type { readCommercialFunnel } from "@/lib/server/commercialFunnel";
+import type { dashboardCommerceFunnel } from "@/lib/server/commercialFunnel";
 
 export default function CommercialFunnelCard({ funnel }: {
-  funnel: Awaited<ReturnType<typeof readCommercialFunnel>>;
+  funnel: ReturnType<typeof dashboardCommerceFunnel>;
 }) {
   const chartData = [
     { label: "Sessioni totali", value: funnel.sessions },

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getClientIpFromHeaders } from "@/lib/server/adminAuth";
 import { requestCheckoutExcluded } from "@/lib/server/checkoutAudience";
+import { checkoutTrafficIdentity } from "@/lib/server/tastingTraffic";
 import { prisma } from "@/lib/server/prisma";
 import { rateLimit } from "@/lib/server/rateLimit";
 import { startVoucherCheckout, VoucherCheckoutError, voucherCheckoutMode } from "@/lib/server/tastingVoucherPayment";
@@ -37,7 +38,7 @@ async function handleCheckout(req: Request, token: string) {
   if (!limit.ok) return back("rate");
   try {
     const internal = await requestCheckoutExcluded(prisma, req);
-    const checkoutUrl = await startVoucherCheckout(token, internal, quoteAppOrigin(req));
+    const checkoutUrl = await startVoucherCheckout(token, internal, quoteAppOrigin(req), checkoutTrafficIdentity(req, internal));
     return NextResponse.redirect(checkoutUrl, { status: 303, headers });
   } catch (error) {
     return error instanceof VoucherCheckoutError ? back(error.code, error.attemptId) : back("unavailable");

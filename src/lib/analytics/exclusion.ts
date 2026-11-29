@@ -3,10 +3,24 @@
 export const ANALYTICS_EXCLUSION_COOKIE = "analytics_excluded";
 export const ANALYTICS_EXCLUSION_STORAGE = "analytics_excluded_v1";
 export const ANALYTICS_EXCLUSION_MAX_AGE = 400 * 86400;
+export const PUBLIC_ANALYTICS_HOSTS = ["delpasqua.com", "www.delpasqua.com"];
+
+export function analyticsCookieDomain(hostname: string) {
+  return PUBLIC_ANALYTICS_HOSTS.includes(hostname) ? "delpasqua.com" : undefined;
+}
+
+export function analyticsCookieValue(cookieHeader: string, name: string) {
+  const matches = cookieHeader.split(/;\s*/).filter((part) => part.startsWith(`${name}=`));
+  return matches.length === 1 ? matches[0].slice(name.length + 1) : null;
+}
+
+export function validAnalyticsId(value?: string | null): value is string {
+  return !!value && /^[a-zA-Z0-9_-]{6,128}$/.test(value);
+}
 
 export function analyticsVisitorCookie(cookieHeader: string) {
-  const value = cookieHeader.split(/;\s*/).find((part) => part.startsWith("v_id="))?.slice(5);
-  return value && /^[a-zA-Z0-9_-]{6,128}$/.test(value) ? value : null;
+  const value = analyticsCookieValue(cookieHeader, "v_id");
+  return validAnalyticsId(value) ? value : null;
 }
 
 export function hasAnalyticsExclusion(cookieHeader: string) {
@@ -21,8 +35,8 @@ export function browserAnalyticsExcluded() {
     if (excluded) localStorage.setItem(ANALYTICS_EXCLUSION_STORAGE, "1");
   } catch { /* The cookie still works when local storage is unavailable. */ }
   if (excluded) {
-    const domain = ["delpasqua.com", "www.delpasqua.com"].includes(location.hostname)
-      ? "; Domain=delpasqua.com" : "";
+    const cookieDomain = analyticsCookieDomain(location.hostname);
+    const domain = cookieDomain ? `; Domain=${cookieDomain}` : "";
     document.cookie = `${ANALYTICS_EXCLUSION_COOKIE}=1; Max-Age=${ANALYTICS_EXCLUSION_MAX_AGE}; Path=/; SameSite=Lax${domain}${location.protocol === "https:" ? "; Secure" : ""}`;
   }
   return excluded;

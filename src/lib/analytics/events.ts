@@ -2,6 +2,7 @@ export const ANALYTICS_TYPES = [
   "page_view", "page_leave", "product_view", "product_click", "select_variant",
   "view_item_list", "filter_apply", "promo_view", "promo_click", "add_to_cart",
   "remove_from_cart", "update_cart_quantity", "clear_cart", "view_cart",
+  "cart_snapshot",
   "checkout_click", "begin_checkout", "checkout_canceled", "purchase",
   "contact_click",
   "blog_product_click",

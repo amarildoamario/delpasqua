@@ -562,6 +562,7 @@ export default function CartPageClient({
                                   data: {
                                     qty: result.addedQty,
                                     unitPriceCents: price,
+                                    selectionMethod: "direct",
                                     variantLabel: firstVariant.label,
                                     slug: prod.slug,
                                   },
@@ -850,6 +851,7 @@ export default function CartPageClient({
                         type: "clear_cart",
                         data: {
                           itemsCount: lines.length,
+                          qty: lines.reduce((total, line) => total + line.qty, 0),
                           totalCents: totals.totalCents,
                         },
                       });
@@ -1107,6 +1109,7 @@ export default function CartPageClient({
                                   data: {
                                     qty: result.addedQty,
                                     unitPriceCents: price,
+                                    selectionMethod: "direct",
                                     variantLabel: firstVariant.label,
                                     slug: prod.slug,
                                   },

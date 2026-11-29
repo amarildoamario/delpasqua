@@ -96,6 +96,10 @@ export default function LargeCanPricingMetrics({
           <summary className="cursor-pointer font-semibold text-neutral-800">
             Dettaglio varianti scontate nel periodo Dopo ({report.variantsAfter.length})
           </summary>
+          <p className="mt-2 text-neutral-600">
+            Aggiunte con selezione esplicita {afterPeriod.additionsByMethod.explicit} · variante preimpostata {afterPeriod.additionsByMethod.default} ·
+            aggiunta diretta {afterPeriod.additionsByMethod.direct} · percorso sconosciuto {afterPeriod.additionsByMethod.unknown}
+          </p>
           <div className="mt-2 overflow-x-auto">
             <table className="w-full text-xs tabular-nums">
               <thead className="text-right text-neutral-500">

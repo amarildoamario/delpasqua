@@ -11,6 +11,7 @@ import React, {
 } from "react";
 import {
   buildVariantLocationByKey,
+  cartLineKey,
   clampCartQty,
   getCatalogNormalizationNotice as buildCatalogNormalizationNotice,
   getCartLineSku,
@@ -19,6 +20,7 @@ import {
 } from "@/lib/cartNormalization";
 import type { AvailabilityMap, CartAvailabilityNotice, CartVariantLocation } from "@/lib/cartNormalization";
 import type { CartLine, Product } from "@/lib/shopTypes";
+import { track } from "@/lib/analytics/track";
 
 export type CartAddResult = {
   status: "added" | "adjusted" | "rejected";
@@ -141,6 +143,20 @@ export function CartProvider({
   }, [hydrated, lines.length, fetchCatalog]);
 
   const variantLocationByKey = useMemo(() => buildVariantLocationByKey(catalog), [catalog]);
+  const lastCartSnapshot = useRef("");
+
+  useEffect(() => {
+    if (!hydrated || (!lines.length && !lastCartSnapshot.current)) return;
+    if (lines.some((line) => line.productId === "prodotto-test")) return;
+    const snapshot = lines.map((line) => ({
+      ...line,
+      unitPriceCents: variantLocationByKey.get(cartLineKey(line.productId, line.variantId))?.variant.priceCents ?? null,
+    }));
+    const signature = JSON.stringify(snapshot);
+    if (signature === lastCartSnapshot.current) return;
+    lastCartSnapshot.current = signature;
+    track({ type: "cart_snapshot", data: { lines: snapshot } });
+  }, [hydrated, lines, variantLocationByKey]);
 
   const getSku = useCallback(
     (productId: string, variantId: string) => {

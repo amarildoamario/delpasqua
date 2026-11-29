@@ -1,7 +1,10 @@
 import type { PrismaClient } from "@/generated/prisma";
 import { acquisitionSource, ACQUISITION_LABELS, isSitePage } from "@/lib/analytics/acquisition";
+import { trafficScope, type TrafficScope } from "@/lib/analytics/traffic";
+import { analyticsQuality } from "./analyticsFilters";
+import { CART_BALANCE_TYPES, summarizeCartBalances } from "./cartBalanceMetrics";
 import { metricsPeriod } from "./salesMetrics";
-import { CHECKOUT_AUDIENCE_TYPES } from "./checkoutAudience";
+import { CHECKOUT_AUDIENCE_TYPES, checkoutMatchesScope } from "./checkoutAudience";
 import { computeFunnelsAndSeries, toRomeDateISO, type V6OrderInput } from "./metricsAnalyticsV6";
 import { summarizeBlogCards } from "./blogCardMetrics";
 import { summarizeLargeCanPricing } from "./largeCanPricingMetrics";
@@ -9,6 +12,7 @@ import { readVoucherCheckouts } from "./voucherMetrics";
 import { readTastingStripeCheckouts } from "./tastingStripeCheckouts";
 
 export type InsightEvent = {
+  isInternal?: boolean;
   type: string; createdAt: Date; visitorId: string; sessionId: string;
   cartId: string | null; orderId: string | null; path: string | null;
   productKey?: string | null; variantKey?: string | null;
@@ -23,9 +27,23 @@ type InsightOrder = {
   refundCents?: number | null; refundedAt?: Date | null;
   createdAt: Date; paidAt: Date | null; isTest: boolean; stripeCheckoutSessionId: string | null;
   status?: string; updatedAt?: Date;
+  internal?: boolean;
   items?: { productId: string; variantId: string; qty: number; unitPriceCents?: number; lineTotalCents?: number }[];
   events: { metaJson: string | null; type?: string; createdAt?: Date; toStatus?: string | null }[];
 };
+
+export function readBehaviorEvents(db: Pick<PrismaClient, "analyticsEvent">, start: Date, endExclusive: Date, traffic: TrafficScope) {
+  return db.analyticsEvent.findMany({
+    where: {
+      ...analyticsQuality(traffic),
+      createdAt: { gte: start, lt: endExclusive },
+      type: { in: ["page_view", ...CART_BALANCE_TYPES, "checkout_canceled", "purchase", "product_view",
+        "select_variant", "view_cart", "checkout_click", "begin_checkout", "contact_click", "blog_product_click"] },
+    },
+    select: { type: true, createdAt: true, visitorId: true, sessionId: true, cartId: true, orderId: true,
+      path: true, productKey: true, variantKey: true, referrer: true, userAgent: true, data: true, isInternal: true },
+  });
+}
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Rome", weekday: "short", hour: "2-digit", hourCycle: "h23" });
 const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const dayLabels = ["Lun", "Mar", "Mer", "Gio", "Ven", "Sab", "Dom"];
@@ -48,7 +66,9 @@ function classifyDeviceUA(ua?: string | null) {
   return "desktop";
 }
 
-export function summarizeCommerceInsights(orders: InsightOrder[], events: InsightEvent[], history: InsightEvent[], start: Date, endExclusive: Date, includeInternal = false, additionalStripeCheckouts: V6OrderInput[] = orders.filter((order) => order.channel === "voucher")) {
+export function summarizeCommerceInsights(orders: InsightOrder[], events: InsightEvent[], history: InsightEvent[], start: Date, endExclusive: Date, scope: TrafficScope | boolean = "commercial", additionalStripeCheckouts: V6OrderInput[] = orders.filter((order) => order.channel === "voucher")) {
+  const traffic = typeof scope === "boolean" ? trafficScope(undefined, scope) : scope;
+  const includeInternal = traffic !== "commercial";
   const inRange = (date: Date) => date >= start && date < endExclusive;
   const dayParts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(endExclusive.getTime() - 1));
   const dayPart = (type: string) => dayParts.find((part) => part.type === type)!.value;
@@ -86,8 +106,9 @@ export function summarizeCommerceInsights(orders: InsightOrder[], events: Insigh
   for (const order of paid) {
     if (order.quoteId) quotePaidOrders++;
     if (order.channel === "voucher") voucherPaidOrders++;
-    const saved = context(order, includeInternal);
-    const legacy = legacyLinks.get(order.id);
+    const attributable = checkoutMatchesScope(order, traffic);
+    const saved = attributable ? context(order, includeInternal) : null;
+    const legacy = attributable ? legacyLinks.get(order.id) : undefined;
     const sessionId = saved?.sessionId;
     const visitorId = saved?.visitorId ?? legacy?.visitorId;
     let orderSource: keyof typeof ACQUISITION_LABELS | null = null;
@@ -114,7 +135,7 @@ export function summarizeCommerceInsights(orders: InsightOrder[], events: Insigh
 
     const evMeta = sessionEv?.data && typeof sessionEv.data === "object" ? (sessionEv.data as { meta?: { device?: string } }).meta : undefined;
     const dev = (evMeta?.device && evMeta.device !== "unknown" ? evMeta.device : null)
-      ?? (classifyDeviceUA(sessionEv?.userAgent) !== "unknown" ? classifyDeviceUA(sessionEv?.userAgent) : classifyDeviceUA(order.userAgent));
+      ?? (classifyDeviceUA(sessionEv?.userAgent) !== "unknown" ? classifyDeviceUA(sessionEv?.userAgent) : classifyDeviceUA(attributable ? order.userAgent : null));
     if (dev !== "unknown") ordersWithDevice++;
 
     if (!visitorId) continue;
@@ -173,7 +194,7 @@ export function summarizeCommerceInsights(orders: InsightOrder[], events: Insigh
     startISO,
     endISO: hourlyDay,
     now,
-    includeInternal,
+    includeInternal, traffic,
   });
   const checkout = v6.checkoutCohort;
   const exited = checkout.definitiveClosedUnpaid + checkout.canceledReturnOpen;
@@ -228,6 +249,7 @@ export function summarizeCommerceInsights(orders: InsightOrder[], events: Insigh
     blogProductCards: summarizeBlogCards(events, v6.blogCohort, start, endExclusive, now),
     largeCanPricing: summarizeLargeCanPricing(events, uniqueOrders, start, endExclusive, now),
     cartFunnel: v6.cartFunnel,
+    cartBalance: summarizeCartBalances(events),
     checkoutCohort: v6.checkoutCohort,
     productFunnel: v6.productFunnel,
     variantFunnel: v6.variantFunnel,
@@ -242,28 +264,28 @@ export async function readCommerceInsights(
   db: Pick<PrismaClient, "order" | "analyticsEvent"> & Partial<Pick<PrismaClient, "tastingVoucherCheckout" | "tastingBooking" | "stripeWebhookEvent">>,
   start: Date,
   endExclusive: Date,
-  includeInternal = false,
+  scope: TrafficScope | boolean = "commercial",
   voucherCheckouts = readVoucherCheckouts(db, start, endExclusive),
   prefetchedEvents?: Promise<InsightEvent[]>,
 ) {
-  const quality = includeInternal ? {} : { env: "prod", isInternal: false };
+  const traffic = typeof scope === "boolean" ? trafficScope(undefined, scope) : scope;
+  const quality = analyticsQuality(traffic);
   const [orders, events, vouchers, tastingCheckouts] = await Promise.all([
     db.order.findMany({ where: { isTest: false, OR: [{ createdAt: { gte: start, lt: endExclusive } }, { paidAt: { gte: start, lt: endExclusive } }, { refundedAt: { gte: start, lt: endExclusive } }] },
       select: { id: true, quoteId: true, userAgent: true, email: true, totalCents: true, refundCents: true, refundedAt: true, isTest: true, createdAt: true, paidAt: true, stripeCheckoutSessionId: true, status: true, updatedAt: true,
         items: { select: { productId: true, variantId: true, qty: true, unitPriceCents: true, lineTotalCents: true } },
         events: { where: { OR: [{ type: { in: ["ANALYTICS_CONTEXT", "ORDER_EXPIRED", "ORDER_CANCELED", "STRIPE_SESSION_FAILED", ...CHECKOUT_AUDIENCE_TYPES] } }, { toStatus: { in: ["ANNULLATO", "SCADUTO", "FALLITO"] } }] },
           select: { metaJson: true, type: true, createdAt: true, toStatus: true } } } }),
-    prefetchedEvents ?? db.analyticsEvent.findMany({ where: { ...quality, createdAt: { gte: start, lt: endExclusive }, type: { in: ["page_view", "add_to_cart", "checkout_canceled", "purchase", "product_view", "select_variant", "view_cart", "checkout_click", "begin_checkout", "contact_click", "blog_product_click"] } },
-      select: { type: true, createdAt: true, visitorId: true, sessionId: true, cartId: true, orderId: true, path: true, productKey: true, variantKey: true, referrer: true, userAgent: true, data: true } }),
+    prefetchedEvents ?? readBehaviorEvents(db, start, endExclusive, traffic),
     voucherCheckouts,
     voucherCheckouts.then((vouchers) => readTastingStripeCheckouts(db, vouchers, start, endExclusive)),
   ]);
   const visitorIds = new Set<string>();
-  for (const order of orders) { const value = context(order, includeInternal); if (value) visitorIds.add(value.visitorId); }
+  for (const order of orders) { const value = context(order, traffic !== "commercial"); if (value) visitorIds.add(value.visitorId); }
   for (const event of events) if (event.type === "purchase") visitorIds.add(event.visitorId);
   const history = visitorIds.size ? await db.analyticsEvent.findMany({
     where: { ...quality, type: "page_view", visitorId: { in: [...visitorIds] }, createdAt: { lt: start } },
     select: { type: true, createdAt: true, visitorId: true, sessionId: true, cartId: true, orderId: true, path: true, referrer: true, userAgent: true, data: true },
   }) : [];
-  return summarizeCommerceInsights([...orders, ...vouchers], events, history, start, endExclusive, includeInternal, tastingCheckouts);
+  return summarizeCommerceInsights([...orders, ...vouchers], events, history, start, endExclusive, traffic, tastingCheckouts);
 }

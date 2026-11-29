@@ -96,6 +96,9 @@ export function summarizeLargeCanPricing(
     .map(({ phase, from, until }) => {
       const selectionSessions = new Set<string>();
       const addToCartSessions = new Set<string>();
+      const firstSelection = new Map<string, number>();
+      const additions: { key: string; at: number; sessionId: string }[] = [];
+      const additionsByMethod = { explicit: 0, default: 0, direct: 0, unknown: 0 };
       let largeCanAddedUnits = 0;
       let allCanAddedUnits = 0;
 
@@ -113,6 +116,8 @@ export function summarizeLargeCanPricing(
 
         if (event.type === "select_variant" && isLargeCan && event.sessionId) {
           selectionSessions.add(event.sessionId);
+          const key = JSON.stringify([event.sessionId, offerKey]);
+          firstSelection.set(key, Math.min(firstSelection.get(key) ?? Infinity, at));
           if (phase === "after") {
             afterVariantStats.get(offerKey)?.selectionSessions.add(event.sessionId);
           }
@@ -121,7 +126,12 @@ export function summarizeLargeCanPricing(
           allCanAddedUnits += qty;
           if (isLargeCan) {
             largeCanAddedUnits += qty;
-            if (event.sessionId) addToCartSessions.add(event.sessionId);
+            const method = (event.data as { selectionMethod?: unknown } | null)?.selectionMethod;
+            additionsByMethod[isCartSelectionMethod(method) ? method : "unknown"]++;
+            if (event.sessionId) {
+              addToCartSessions.add(event.sessionId);
+              additions.push({ key: JSON.stringify([event.sessionId, offerKey]), at, sessionId: event.sessionId });
+            }
             if (phase === "after") {
               const row = afterVariantStats.get(offerKey);
               if (row) {
@@ -133,10 +143,8 @@ export function summarizeLargeCanPricing(
         }
       }
 
-      let selectionThenAddSessions = 0;
-      for (const sid of selectionSessions) {
-        if (addToCartSessions.has(sid)) selectionThenAddSessions++;
-      }
+      const selectionThenAddSessions = new Set(additions.filter(({ key, at }) => (firstSelection.get(key) ?? Infinity) <= at)
+        .map(({ sessionId }) => sessionId)).size;
 
       const paidOrderIds = new Set<string>();
       let paidLargeCanUnits = 0;
@@ -185,6 +193,7 @@ export function summarizeLargeCanPricing(
         selectionSessions: selectionSessions.size,
         addToCartSessions: addToCartSessions.size,
         selectionThenAddSessions,
+        additionsByMethod,
         selectionToCartRate: selectionSessions.size ? selectionThenAddSessions / selectionSessions.size : null,
         largeCanAddedUnits,
         allCanAddedUnits,
@@ -228,3 +237,4 @@ export function summarizeLargeCanPricing(
     })),
   };
 }
+import { isCartSelectionMethod } from "@/lib/analytics/cartSnapshot";

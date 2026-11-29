@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/generated/prisma";
 import { analyticsVisitorCookie } from "@/lib/analytics/exclusion";
 import { excludeCheckoutHistory } from "./checkoutAudience";
+import { ACTIVE_EXCLUSION, REVOKED_EXCLUSION, analyticsEnvironment, exclusionId, internalBrowserVisitor, signInternalBrowser } from "./internalTrafficCookie";
+import { requestAnalyticsIdentity } from "./orderAnalytics";
 
 export function exclusionVisitor(req: Request) {
   // Only the anonymous identity already held by this browser, never an ID in
@@ -17,23 +19,68 @@ export function exclusionRequestAllowed(req: Request) {
 export async function excludeBrowserHistory(db: Pick<PrismaClient, "$transaction">, req: Request) {
   const visitorId = exclusionVisitor(req);
   if (!visitorId) return 0;
-  const env = ["delpasqua.com", "www.delpasqua.com"].includes(new URL(req.url).hostname) ? "prod" : "dev";
+  const env = analyticsEnvironment(req.url);
   return db.$transaction(async (tx) => {
-    // An internal marker also rejects late/replayed batches for this identity.
-    // It is never a page_view and is excluded by the existing quality filters.
-    await tx.analyticsEvent.upsert({
-      where: { id: `ana-excluded-${env}-${visitorId}` },
-      create: {
-        id: `ana-excluded-${env}-${visitorId}`, visitorId, sessionId: randomUUID(),
-        type: "analytics_excluded", env, isInternal: true,
-      },
-      update: {},
-    });
-    const result = await tx.analyticsEvent.updateMany({
-      where: { visitorId, env, isInternal: false },
-      data: { isInternal: true },
-    });
-    await excludeCheckoutHistory(tx, visitorId, env);
-    return result.count;
+    await saveBrowserMarker(tx, env, visitorId);
+    return (await classifyHistory(tx, env, { visitorId })).events;
+  });
+}
+
+type HistoryIdentity = { visitorId?: string; sessionId?: string; cartId?: string };
+type HistoryDb = Pick<PrismaClient, "analyticsEvent" | "orderEvent" | "order">;
+
+async function saveBrowserMarker(db: Pick<PrismaClient, "analyticsEvent">, env: string, visitorId: string, label?: string) {
+  const id = exclusionId(env, visitorId);
+  const data = label ? { label } : undefined;
+  return db.analyticsEvent.upsert({
+    where: { id },
+    create: { id, visitorId, sessionId: randomUUID(), type: ACTIVE_EXCLUSION, env, isInternal: true, data },
+    update: label ? { type: ACTIVE_EXCLUSION, data } : {},
+  });
+}
+
+async function classifyHistory(db: HistoryDb, env: string, identity: HistoryIdentity) {
+  const exact = Object.entries(identity).filter(([, id]) => !!id).map(([key, id]) => ({ [key]: id }));
+  if (!exact.length) return { events: 0, checkouts: 0 };
+  const result = await db.analyticsEvent.updateMany({
+    where: { env, isInternal: false, OR: exact }, data: { isInternal: true },
+  });
+  const checkouts = await excludeCheckoutHistory(db, identity, env);
+  return { events: result.count, checkouts };
+}
+
+export async function registerInternalBrowser(db: Pick<PrismaClient, "$transaction">, req: Request, label: string) {
+  const { env, ...identity } = requestAnalyticsIdentity(req);
+  const visitorId = internalBrowserVisitor(req) ?? identity.visitorId ?? randomUUID();
+  const token = signInternalBrowser(env, visitorId);
+  const counts = await db.$transaction(async (tx) => {
+    await saveBrowserMarker(tx, env, visitorId, label);
+    return classifyHistory(tx, env, identity);
+  });
+  return { ...counts, token };
+}
+
+export function classifyInternalHistory(db: Pick<PrismaClient, "$transaction">, req: Request, identity: HistoryIdentity) {
+  return db.$transaction((tx) => classifyHistory(tx, analyticsEnvironment(req.url), identity));
+}
+
+export async function revokeInternalBrowser(db: Pick<PrismaClient, "analyticsEvent">, req: Request, visitorId: string) {
+  const env = analyticsEnvironment(req.url);
+  await db.analyticsEvent.updateMany({
+    where: { id: exclusionId(env, visitorId), type: ACTIVE_EXCLUSION },
+    data: { type: REVOKED_EXCLUSION },
+  });
+}
+
+export async function listInternalBrowsers(db: Pick<PrismaClient, "analyticsEvent">, req: Request) {
+  const rows = await db.analyticsEvent.findMany({
+    where: { env: analyticsEnvironment(req.url), type: ACTIVE_EXCLUSION },
+    select: { visitorId: true, createdAt: true, data: true },
+    orderBy: { createdAt: "desc" },
+  });
+  const signedVisitor = internalBrowserVisitor(req) ?? exclusionVisitor(req);
+  return rows.map(({ visitorId, createdAt, data }) => {
+    const label = data && typeof data === "object" && !Array.isArray(data) && typeof data.label === "string" ? data.label : null;
+    return { visitorId, createdAt, current: signedVisitor === visitorId, managed: label !== null, label: label ?? "Esclusione precedente" };
   });
 }

@@ -4,8 +4,10 @@ import { analyticsPath, isAdminPath, isVoucherCheckoutPath } from "@/lib/analyti
 import type { AnalyticsEventSchema } from "@/lib/server/schemas";
 import { normalizeTrafficCountry } from "@/lib/server/trafficGeography";
 import { acquisitionSource } from "@/lib/analytics/acquisition";
-import { hasAnalyticsExclusion } from "@/lib/analytics/exclusion";
+import { analyticsCookieValue, hasAnalyticsExclusion } from "@/lib/analytics/exclusion";
 import { blogProductClickData } from "@/lib/analytics/blogProductClick";
+import { isCartSelectionMethod, parseCartSnapshot } from "@/lib/analytics/cartSnapshot";
+import { ACTIVE_EXCLUSION, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
 
 type IncomingEvent = z.infer<typeof AnalyticsEventSchema>;
 type Writer = { $executeRaw: (sql: TemplateStringsArray, ...values: unknown[]) => Promise<number> };
@@ -33,28 +35,37 @@ function deviceFromUA(ua: string) {
 }
 
 export function prepareAnalyticsEvents(events: IncomingEvent[], req: Request, now = Date.now()) {
-  if (hasAnalyticsExclusion(req.headers.get("cookie") ?? "")) return [];
+  const cookies = req.headers.get("cookie") ?? "";
+  if (hasAnalyticsExclusion(cookies) || analyticsCookieValue(cookies, "analytics_consent") === "0") return [];
   const ua = req.headers.get("user-agent") ?? "";
   const device = deviceFromUA(ua);
   if (device === "bot") return [];
-  const host = new URL(req.url).hostname;
-  const isProductionHost = host === "delpasqua.com" || host === "www.delpasqua.com";
+  const env = analyticsEnvironment(req.url);
+  const isProductionHost = env === "prod";
+  const isInternal = !isProductionHost || analyticsCookieValue(cookies, "internal") === "1";
   const countryCode = normalizeTrafficCountry(req.headers.get("x-vercel-ip-country"));
   const unique = new Map<string, Record<string, unknown>>();
   for (const event of events) {
     const path = analyticsPath(event.path ?? "/");
     if (isAdminPath(path) || isVoucherCheckoutPath(path) || event.productKey === "prodotto-test") continue;
-    if (event.isInternal || (isProductionHost && event.env && event.env !== "prod")) continue;
+    if (isProductionHost && event.env && event.env !== "prod") continue;
     const createdAt = event.occurredAt ? Date.parse(event.occurredAt) : now;
     if (!Number.isFinite(createdAt) || createdAt < now - MAX_AGE_MS || createdAt > now + 60_000) continue;
-    const env = isProductionHost ? "prod" : "dev";
     const data: Record<string, unknown> = {};
     const source = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : {};
     for (const key of ["qty", "unitPriceCents", "totalCents", "itemsCount", "fromQty", "toQty", "delta", "resultsCount"]) {
       if (typeof source[key] === "number" && Number.isFinite(source[key])) data[key] = source[key];
     }
     if (event.type === "blog_product_click") Object.assign(data, blogProductClickData(source));
-    data.meta = { source: "web", trafficType: "real", env, isInternal: false, device, countryCode, acquisition: acquisitionSource(ua, event.referrer) };
+    if (event.type === "add_to_cart" && isCartSelectionMethod(source.selectionMethod)) {
+      data.selectionMethod = source.selectionMethod;
+    }
+    if (event.type === "cart_snapshot") {
+      const lines = parseCartSnapshot(source.lines);
+      if (!event.cartId || !lines) continue;
+      data.lines = lines;
+    }
+    data.meta = { source: "web", trafficType: isInternal ? "internal" : "real", env, isInternal, device, countryCode, acquisition: acquisitionSource(ua, event.referrer) };
     const id = event.type === "purchase" ? `ana-purchase-${event.orderId ?? "missing"}` :
       event.type === "checkout_canceled" && event.orderId ? `ana-cancel-${event.orderId}` :
       event.type === "page_leave" && event.pageId ? `ana-leave-${event.visitorId}-${event.pageId}` :
@@ -67,7 +78,7 @@ export function prepareAnalyticsEvents(events: IncomingEvent[], req: Request, no
       durationMs: event.type === "page_leave" ? Math.min(event.durationMs ?? 0, 20 * 60_000) : null,
       productKey: event.productKey ?? null, variantKey: event.variantKey ?? null,
       cartId: event.cartId ?? null, orderId: event.orderId ?? null,
-      device, env, isInternal: !isProductionHost, data,
+      device, env, isInternal, data,
     });
   }
   return [...unique.values()];
@@ -76,6 +87,8 @@ export function prepareAnalyticsEvents(events: IncomingEvent[], req: Request, no
 export async function saveAnalyticsBatch(db: Writer, events: IncomingEvent[], req: Request, now = Date.now()) {
   const rows = prepareAnalyticsEvents(events, req, now);
   if (!rows.length) return 0;
+  const signedVisitor = internalBrowserVisitor(req);
+  const marker = signedVisitor ? exclusionId(analyticsEnvironment(req.url), signedVisitor) : null;
   // Exactly one parameterized SQL statement per nonempty batch. Existing primary
   // keys deduplicate retries; no read-before-write and no schema migration needed.
   // Purchases must reference a paid commercial order, checked inside the same query.
@@ -87,6 +100,13 @@ export async function saveAnalyticsBatch(db: Writer, events: IncomingEvent[], re
         "productKey" text, "variantKey" text, "cartId" text, "orderId" text,
         device text, env text, "isInternal" boolean, data jsonb
       )
+    ), classified AS (
+      SELECT e.*, (e."isInternal" OR EXISTS (
+        SELECT 1 FROM "AnalyticsEvent" excluded
+        WHERE excluded.id IN ('ana-excluded-' || e.env || '-' || e."visitorId", ${marker})
+          AND excluded.type = ${ACTIVE_EXCLUSION} AND excluded."isInternal" = true
+      )) AS "effectiveInternal"
+      FROM incoming e
     )
     INSERT INTO "AnalyticsEvent" AS existing (
       id, "createdAt", type, "visitorId", "sessionId", path, referrer, "pageId",
@@ -95,14 +115,13 @@ export async function saveAnalyticsBatch(db: Writer, events: IncomingEvent[], re
     SELECT e.id, CASE WHEN e.type = 'purchase' THEN o."paidAt" ELSE e."createdAt" END,
       e.type, e."visitorId", e."sessionId", e.path, e.referrer, e."pageId",
       e."durationMs", e."productKey", e."variantKey", e."cartId", e."orderId",
-      e.device, e.env, e."isInternal", e.data
-    FROM incoming e
+      e.device, e.env, e."effectiveInternal",
+      CASE WHEN e."effectiveInternal" THEN
+        e.data || jsonb_build_object('meta', (e.data->'meta') || '{"isInternal":true,"trafficType":"internal"}'::jsonb)
+      ELSE e.data END
+    FROM classified e
     LEFT JOIN "Order" o ON e.type IN ('purchase', 'checkout_canceled') AND o.id = e."orderId"
-    WHERE NOT EXISTS (
-      SELECT 1 FROM "AnalyticsEvent" excluded
-      WHERE excluded.id = 'ana-excluded-' || e.env || '-' || e."visitorId"
-        AND excluded.type = 'analytics_excluded' AND excluded."isInternal" = true
-    ) AND ((e.type NOT IN ('purchase', 'checkout_canceled'))
+    WHERE ((e.type NOT IN ('purchase', 'checkout_canceled'))
       OR (e.type = 'purchase' AND o."isTest" = false AND o."paidAt" IS NOT NULL)
       OR (e.type = 'checkout_canceled' AND o."isTest" = false AND o."stripeSessionId" IS NOT NULL))
     ON CONFLICT (id) DO UPDATE SET "durationMs" = GREATEST(existing."durationMs", EXCLUDED."durationMs")

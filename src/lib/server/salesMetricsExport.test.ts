@@ -128,7 +128,7 @@ test("metrics count shop and voucher payments without browser purchase events or
       assert.equal(query.where.livemode, true);
       assert.deepEqual(query.where.proposal, { totalCents: { not: 50 } });
       assert.deepEqual(query.where.AND[0], { OR: [
-        { internal: false, voucher: null },
+        { voucher: null },
         { voucher: { isTest: false, totalCents: { not: 50 } } },
       ] });
       return [{
@@ -138,12 +138,15 @@ test("metrics count shop and voucher payments without browser purchase events or
       }];
     } },
     analyticsEvent: { count, groupBy, findMany: async (args: unknown) => {
-      analyticsFindManyCalls++;
       const query = args as { where: { type: unknown } };
       if (query.where.type === "add_to_cart") return cartEvents;
       if (typeof query.where.type === "object" && query.where.type !== null && "in" in query.where.type) {
         const types = (query.where.type as { in: string[] }).in;
-        return types.includes("add_to_cart") ? cartEvents : [];
+        if (types.includes("add_to_cart")) {
+          analyticsFindManyCalls++;
+          return cartEvents.map((row) => ({ ...row, isInternal: false }));
+        }
+        return [];
       }
       return [];
     } },
@@ -179,8 +182,10 @@ test("metrics count shop and voucher payments without browser purchase events or
     const response = await GET(new Request(url, { headers: { cookie: "admin_session=metrics-test-token" } }));
     assert.equal(response.status, 200);
     const report = await response.json();
-    assert.equal(report.meta.version, "metrics-export-v7");
-    assert.equal(report.meta.schemaVersion, "metrics-export-v7");
+    assert.equal(report.meta.version, "metrics-export-v8");
+    assert.equal(report.meta.schemaVersion, "metrics-export-v8");
+    assert.equal(report.meta.previousVersion, "metrics-export-v7");
+    assert.equal(report.meta.quality.traffic, "commercial");
     assert.equal(report.meta.legacyVersionAlias, "metrics-export-v6");
     assert.equal(report.meta.salesSource, "Order.paidAt + TastingVoucher.paidAt");
     assert.equal(report.meta.conversionDenominator, "uniqueSessions");

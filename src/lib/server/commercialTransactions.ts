@@ -150,6 +150,7 @@ export type RawVoucherForCommercial = {
   email?: string | null;
   fullName?: string | null;
   isTest: boolean;
+  internal?: boolean;
 };
 
 export type RawTastingForCommercial = {
@@ -282,7 +283,7 @@ export function normalizeCommercialTransactions(input: {
       discountCents: 0,
       stripeFeeCents: null,
       isTest: Boolean(v.isTest),
-      excludedCheckout: false,
+      excludedCheckout: v.internal === true && v.paidAt === null,
       customerEmail: normalizeEmail(v.email),
       customerName: v.fullName?.trim() || null,
       userAgent: null,

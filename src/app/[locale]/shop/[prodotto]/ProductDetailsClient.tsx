@@ -230,6 +230,7 @@ export default function ProductDetailsClient({
       : firstVariantId;
 
   const [selectedVariantId, setSelectedVariantId] = useState<string | undefined>(safeInitialVariantId);
+  const explicitSelection = useRef<string | null>(null);
   useEffect(() => {
     const variantId = new URLSearchParams(window.location.search).get("v");
     if (variantId && variants.some((v) => String(v.id) === String(variantId))) {
@@ -243,6 +244,13 @@ export default function ProductDetailsClient({
 
   const formatNavGroups = useMemo(() => getFormatNavGroups(currentProduct.id), [currentProduct.id]);
 
+  function trackVariantSelection(productKey: string, variantKey: string) {
+    const key = `${productKey}:${variantKey}`;
+    if (explicitSelection.current === key) return;
+    explicitSelection.current = key;
+    track({ type: "select_variant", productKey, variantKey });
+  }
+
   function isFormatItemSelectable(item: FormatNavItem): boolean {
     const targetProduct = allTranslatedProducts.find((p) => p.id === item.productId);
     if (!targetProduct) return false;
@@ -253,6 +261,7 @@ export default function ProductDetailsClient({
     const targetProduct = allTranslatedProducts.find((p) => p.id === item.productId);
 
     if (targetProduct) {
+      trackVariantSelection(item.productId, item.variantId);
       setCurrentProduct(targetProduct);
       setSelectedVariantId(item.variantId);
       const newPath = buildProductUrl(item.productId, locale, item.variantId);
@@ -261,6 +270,7 @@ export default function ProductDetailsClient({
   }
 
   function handleVariantSelect(variant: ProductVariant) {
+    trackVariantSelection(currentProduct.id, variant.id);
     setSelectedVariantId(variant.id);
     // Sync image with this variant
     if (variant.imageSrc) setActiveImage(variant.imageSrc);
@@ -276,6 +286,7 @@ export default function ProductDetailsClient({
     const targetProduct = allTranslatedProducts.find((p) => p.id === item.productId);
 
     if (targetProduct) {
+      trackVariantSelection(item.productId, item.variantId);
       setCurrentProduct(targetProduct);
       setSelectedVariantId(item.variantId);
       setActiveImage(item.src);
@@ -436,9 +447,6 @@ export default function ProductDetailsClient({
   useEffect(() => {
     const key = `${currentProduct.id}:${selectedVariant.id}`;
     if (viewedVariant.current === key) return;
-    if (viewedVariant.current?.startsWith(`${currentProduct.id}:`)) {
-      track({ type: "select_variant", productKey: currentProduct.id, variantKey: selectedVariant.id });
-    }
     viewedVariant.current = key;
     track({
       type: "product_view", productKey: currentProduct.id, variantKey: selectedVariant.id,
@@ -488,7 +496,10 @@ export default function ProductDetailsClient({
       }
       if (result.addedQty > 0) track({
         type: "add_to_cart", productKey: currentProduct.id, variantKey: selectedVariant.id,
-        data: { qty: result.addedQty, unitPriceCents: selectedVariant.priceCents },
+        data: {
+          qty: result.addedQty, unitPriceCents: selectedVariant.priceCents,
+          selectionMethod: explicitSelection.current === `${currentProduct.id}:${selectedVariant.id}` ? "explicit" : "default",
+        },
       });
       setAdded(true);
       setTimeout(() => setAdded(false), 2200);

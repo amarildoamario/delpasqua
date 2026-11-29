@@ -1,8 +1,8 @@
 import { isSitePage } from "@/lib/analytics/acquisition";
-import { SITE_ANALYTICS_FILTER } from "@/lib/server/analyticsFilters";
+import { analyticsQuality, SITE_ANALYTICS_FILTER } from "@/lib/server/analyticsFilters";
+import { trafficScope, type TrafficScope } from "@/lib/analytics/traffic";
 import { readCatalog } from "@/lib/server/catalog";
-import { closedCheckoutWhere } from "@/lib/server/checkoutMetrics";
-import { readCommerceInsights, type InsightEvent } from "@/lib/server/commerceInsights";
+import { readBehaviorEvents, readCommerceInsights } from "@/lib/server/commerceInsights";
 import { readCustomerMetrics } from "@/lib/server/customerMetrics";
 import { readFinanceLedger, summarizeFinanceLedger } from "@/lib/server/financeLedger";
 import { readDashboardTrend } from "@/lib/server/dashboardTrend";
@@ -13,8 +13,8 @@ import {
 import {
   METRICS_LEGACY_ALIAS_V6,
   METRICS_SCHEMA_VERSION_V7,
-  runV7ConsistencyChecks,
 } from "@/lib/server/metricsAnalyticsV7";
+import { METRICS_SCHEMA_VERSION_V8, runV8ConsistencyChecks } from "@/lib/server/metricsAnalyticsV8";
 import { prisma } from "@/lib/server/prisma";
 import {
   ADMIN_REPORT_LOOKBACK_DAYS,
@@ -33,6 +33,7 @@ import {
   summarizeVoucherCheckouts,
 } from "@/lib/server/voucherMetrics";
 import { commercialTastingBooking } from "@/lib/server/voucherTest";
+import { readTastingBookingTraffic, tastingBookingTrafficWhere } from "@/lib/server/tastingTraffic";
 
 const PAID_LIKE = [
   "PAGATO",
@@ -61,8 +62,10 @@ export async function buildUnifiedAdminReport(options: {
   startParam?: string;
   endParam?: string;
   includeInternal?: boolean;
+  traffic?: TrafficScope;
 }) {
-  const includeInternal = Boolean(options.includeInternal);
+  const traffic = options.traffic ?? trafficScope(undefined, options.includeInternal);
+  const includeInternal = traffic !== "commercial";
   const period = metricsPeriod(options.startParam, options.endParam, new Date(), ADMIN_REPORT_LOOKBACK_DAYS);
   const { start, endExclusive, startISO, endISO } = period;
   const periodMeta = describePeriodWindow(period);
@@ -70,47 +73,14 @@ export async function buildUnifiedAdminReport(options: {
 
   const rangeWhere = { createdAt: { gte: start, lt: endExclusive } };
   const SITE_ONLY = SITE_ANALYTICS_FILTER;
-  const QUALITY_FILTER = includeInternal ? {} : { isInternal: false, env: "prod" as const };
+  const QUALITY_FILTER = analyticsQuality(traffic);
 
   // Shared single fetch of voucher checkouts (full month window for finance overrides, sliced to period for metrics)
   const voucherCheckouts = readVoucherCheckouts(prisma, startMonthDate, endMonthDate);
+  const internalTastings = traffic === "all" ? Promise.resolve([]) : readTastingBookingTraffic(prisma, start, endExclusive);
 
   // Shared single fetch of period behavioral events (reused by readCommerceInsights, geography, and cart demand)
-  const periodEventsPromise: Promise<InsightEvent[]> = prisma.analyticsEvent.findMany({
-    where: {
-      ...QUALITY_FILTER,
-      createdAt: { gte: start, lt: endExclusive },
-      type: {
-        in: [
-          "page_view",
-          "add_to_cart",
-          "checkout_canceled",
-          "purchase",
-          "product_view",
-          "select_variant",
-          "view_cart",
-          "checkout_click",
-          "begin_checkout",
-          "contact_click",
-          "blog_product_click",
-        ],
-      },
-    },
-    select: {
-      type: true,
-      createdAt: true,
-      visitorId: true,
-      sessionId: true,
-      cartId: true,
-      orderId: true,
-      path: true,
-      productKey: true,
-      variantKey: true,
-      referrer: true,
-      userAgent: true,
-      data: true,
-    },
-  });
+  const periodEventsPromise = readBehaviorEvents(prisma, start, endExclusive, traffic);
 
   // --- Phase 1: Parallel analytics aggregates + dashboard operational/financial/geographic reads ---
   const [
@@ -149,7 +119,6 @@ export async function buildUnifiedAdminReport(options: {
     createdPaidOrdersCount,
     pendingOrders,
     canceledOrders,
-    checkoutCanceled,
     toShipInPeriod,
     shippedInPeriod,
     financeLedger,
@@ -259,10 +228,12 @@ export async function buildUnifiedAdminReport(options: {
       _count: { sessionId: true },
     }),
     prisma.contactMessage.count({ where: rangeWhere }),
-    prisma.tastingBooking.count({ where: { ...rangeWhere, ...commercialTastingBooking } }),
+    internalTastings.then((ids) => prisma.tastingBooking.count({
+      where: { ...rangeWhere, ...commercialTastingBooking, ...tastingBookingTrafficWhere(ids, traffic) },
+    })),
     periodEventsPromise,
     voucherCheckouts,
-    readCommerceInsights(prisma, start, endExclusive, includeInternal, voucherCheckouts, periodEventsPromise),
+    readCommerceInsights(prisma, start, endExclusive, traffic, voucherCheckouts, periodEventsPromise),
     readCustomerMetrics(prisma),
     readCatalog(),
     getStoreSettings(),
@@ -273,7 +244,6 @@ export async function buildUnifiedAdminReport(options: {
     prisma.order.count({ where: { createdAt: { gte: start, lt: endExclusive }, status: { in: [...PAID_LIKE] }, isTest: false } }),
     prisma.order.count({ where: { createdAt: { gte: start, lt: endExclusive }, status: "IN_ATTESA", orderNumber: { not: null }, isTest: false } }),
     prisma.order.count({ where: { createdAt: { gte: start, lt: endExclusive }, status: "ANNULLATO", orderNumber: { not: null }, isTest: false } }),
-    prisma.order.count({ where: closedCheckoutWhere(start, endExclusive) }),
     prisma.order.count({
       where: {
         status: { in: ["PAGATO", "IN_PREPARAZIONE"] },
@@ -381,15 +351,15 @@ export async function buildUnifiedAdminReport(options: {
     deviceSessions.set(key, (deviceSessions.get(key) ?? 0) + 1);
   }
 
-  const vouchers = summarizeVoucherCheckouts(voucherRows, start, endExclusive);
+  const vouchers = summarizeVoucherCheckouts(voucherRows, start, endExclusive, traffic);
   const paidVouchers = paidVouchersInPeriod(voucherRows, start, endExclusive);
 
   const mostPurchasedProductTitle = topPurchasedProduct[0]?.title ?? "—";
   const mostPurchasedProductQty = Number(topPurchasedProduct[0]?.qty ?? 0);
 
   const [sales, dailyTrend, productPurchasesByCountryRaw] = await Promise.all([
-    readSalesMetrics(prisma, start, endExclusive, sessionDeviceMap, voucherCheckouts),
-    readDashboardTrend(prisma, start, endExclusive, null, PAID_LIKE, vouchers),
+    readSalesMetrics(prisma, start, endExclusive, sessionDeviceMap, voucherCheckouts, traffic),
+    readDashboardTrend(prisma, start, endExclusive, null, PAID_LIKE, vouchers, traffic, insights.checkoutCohort.closedByCreationDay),
     mostPurchasedProductTitle !== "—" && prisma.$queryRaw
       ? prisma.$queryRaw<Array<{ countryCode: string; qty: number }>>`
           SELECT
@@ -549,8 +519,11 @@ export async function buildUnifiedAdminReport(options: {
     ...(sales.economics.contributionMargin.actualMarginCents === null
       ? ["contributionMargin.actual (COGS reale non registrato a database; esposta solo stima ipotetica 60% sui beni)"]
       : []),
-    ...(lostCartRevenueEur === null
-      ? ["commercial.lostCartRevenueEur (saldo finale carrello non ricostruibile dai soli eventi add_to_cart)"]
+    ...(insights.cartBalance.cartsWithPricedFinalSnapshot < insights.cartBalance.trackedCarts
+      ? ["commercial.cartBalance (rilevazioni finali incomplete per alcuni carrelli)"]
+      : []),
+    ...(insights.checkoutCohort.checkoutsWithoutAmount > 0
+      ? [`checkoutCohort.amounts (importo assente per ${insights.checkoutCohort.checkoutsWithoutAmount} tentativi)`]
       : []),
     ...(unpricedUnits > 0
       ? [`commercial.potentialCartRevenueEur (${unpricedUnits} unità aggiunte senza prezzo storico)`]
@@ -634,7 +607,7 @@ export async function buildUnifiedAdminReport(options: {
   const unpaidCheckoutAttemptsCents = insights.checkoutCohort.amountsCents.started - insights.checkoutCohort.amountsCents.paid;
   const uniqueUnconvertedOpportunityCents = insights.checkoutCohort.opportunities.closedUnpaidCents;
 
-  const reconciliation = runV7ConsistencyChecks({
+  const reconciliation = runV8ConsistencyChecks({
     economics: sales.economics,
     daily: insights.daily,
     insightsDaily: insights.daily,
@@ -643,6 +616,8 @@ export async function buildUnifiedAdminReport(options: {
     sessionFunnel: insights.sessionFunnel,
     orderAttribution: insights.orderAttribution,
     financial: { ...finance, revenueCents, aovCents },
+    traffic,
+    behaviorEvents: periodEvents,
     checkedAt: periodMeta.observedThrough,
   });
 
@@ -694,7 +669,7 @@ export async function buildUnifiedAdminReport(options: {
     },
     reconciliation,
     dataQuality: {
-      schemaVersion: METRICS_SCHEMA_VERSION_V7,
+      schemaVersion: METRICS_SCHEMA_VERSION_V8,
       updatedAt: periodMeta.observedThrough,
       observedPeriod: periodMeta,
       attributionCoverage: {
@@ -716,9 +691,10 @@ export async function buildUnifiedAdminReport(options: {
       historicalReturningCustomerRatePct: historicalRetention.historicalReturningCustomerRatePct,
     },
     meta: {
-      schemaVersion: METRICS_SCHEMA_VERSION_V7,
-      version: METRICS_SCHEMA_VERSION_V7,
+      schemaVersion: METRICS_SCHEMA_VERSION_V8,
+      version: METRICS_SCHEMA_VERSION_V8,
       legacyVersionAlias: METRICS_LEGACY_ALIAS_V6,
+      previousVersion: METRICS_SCHEMA_VERSION_V7,
       timeZone: "Europe/Rome",
       generatedAt: periodMeta.observedThrough,
       period: periodMeta,
@@ -726,7 +702,8 @@ export async function buildUnifiedAdminReport(options: {
       dailySessionAssignment: "local_session_start_date",
       quality: {
         includeInternal,
-        filterApplied: includeInternal ? "none" : "env=prod & isInternal=false",
+        traffic,
+        filterApplied: traffic === "all" ? "env=prod" : `env=prod & isInternal=${traffic === "internal"}`,
       },
       filters: {
         siteOnlyExcludedPrefixes: ["/checkout", "/payment", "/payments", "/stripe", "/api", "/_next", "/admin", "/voucher"],
@@ -782,7 +759,7 @@ export async function buildUnifiedAdminReport(options: {
         countingEntity: "session",
         numerator: insights.sessionFunnel.purchasingSessions,
         denominator: insights.sessionFunnel.sessions,
-        numeratorDefinition: "Sessioni della coorte con almeno un ordine pagato collegato tramite ANALYTICS_CONTEXT o evento purchase",
+        numeratorDefinition: "Sessioni della coorte con almeno un ordine ecommerce pagato collegato tramite ANALYTICS_CONTEXT o evento purchase",
         denominatorDefinition: "Sessioni con almeno un page_view sul sito nel periodo",
         label: "Sessioni con acquisto (coorte)",
         description: "Percentuale delle sessioni della coorte con un acquisto collegato. Una sessione con più ordini conta una sola volta.",
@@ -853,6 +830,7 @@ export async function buildUnifiedAdminReport(options: {
       conversionAnalytics,
       conversionAnalyticsPct: pct(conversionAnalytics),
       salesConversion: conversionAnalytics,
+      ecommercePurchaseRate: insights.sessionFunnel.purchaseRate,
       listViews,
       productClicks,
       listCtr,
@@ -871,7 +849,7 @@ export async function buildUnifiedAdminReport(options: {
       dashboardPaidOrders,
       pendingOrders,
       canceledOrders,
-      checkoutCanceled: checkoutCanceled + vouchers.closed.length,
+      checkoutCanceled: insights.checkoutCohort.definitiveClosedUnpaid,
       voucherRevenueCents: vouchers.grossCents,
       avgPaymentMs,
       paymentSamples: sales.paymentSamples,
@@ -942,6 +920,7 @@ export async function buildUnifiedAdminReport(options: {
       voucherPaidOrders: sales.voucherPaidOrders,
       potentialCheckoutRevenueEur: sales.potentialCheckoutRevenueEur,
       lostCheckoutRevenueEur: sales.lostCheckoutRevenueEur,
+      cartBalance: insights.cartBalance,
       unpaidCheckoutAttemptsCents,
       unpaidCheckoutAttemptsEur: unpaidCheckoutAttemptsCents / 100,
       uniqueUnconvertedOpportunityCents,
@@ -1127,7 +1106,7 @@ export async function buildUnifiedAdminReport(options: {
       "insights.largeCanPricing.variantsAfter":
         "Dettaglio per singola variante scontata (3 L e 5 L) nel periodo Dopo.",
       "meta.quality.includeInternal":
-        "Se true include eventi interni/dev; se false filtra env=prod e isInternal=false.",
+        "Alias di compatibilità. quality.traffic indica l’ambito commerciale, interno o complessivo in produzione.",
       "kpis.uniqueVisitors":
         "Numero di visitorId distinti che hanno generato almeno un page_view nel periodo (solo pagine sito, esclusi checkout/pagamenti/tecniche; con quality filter).",
       "kpis.uniqueSessions":
@@ -1151,8 +1130,8 @@ export async function buildUnifiedAdminReport(options: {
       "kpis.conversionAnalytics":
         "paidOrders / uniqueSessions, oppure null se mancano visite misurate. Rapporto ordini/sessioni distinto dal tasso di conversione di coorte (metrics.sessionPurchaseRate).",
       "kpis.salesConversion":
-        "Alias dashboard di kpis.conversionAnalytics (paidOrders / uniqueSessions), distinto da sessionFunnel.purchaseRate.",
-      "commercial.realizedRevenueEur": "Fatturato complessivo incassato da ordini commerciali pagati nel periodo (in Euro).",
+        "Alias storico di kpis.conversionAnalytics (paidOrders / uniqueSessions). Il tasso ecommerce è sessionFunnel.purchaseRate.",
+      "commercial.realizedRevenueEur": "Incassi lordi commerciali per data di pagamento, in euro.",
       "commercial.realizedAovEur": "Scontrino medio degli ordini pagati nel periodo (realizedRevenueEur / paidOrders).",
       "commercial.potentialCheckoutRevenueEur": "Valore totale degli ordini commerciali iniziati nel periodo.",
       "finance.leonardo.managementGrossCents": "Lordo gestionale dopo le rettifiche mensili, ripartite per quota di lordo automatico nel periodo.",
@@ -1163,8 +1142,9 @@ export async function buildUnifiedAdminReport(options: {
       "economics.refundsInPeriodCents": "Rimborsi registrati sugli ordini per refundedAt, anche per ordini pagati in precedenza. La copertura attuale riguarda shop e preventivi.",
       "checkoutCohort.amountsEur.paid": "Pagamenti osservati entro la fine del periodo per checkout avviati nel periodo. Gli incassi commerciali seguono la data di pagamento.",
       "commercial.unpaidCheckoutAttemptsEur": "Somma dei tentativi Stripe avviati nel periodo e non pagati alla chiusura, aperti e chiusi.",
-      "commercial.uniqueUnconvertedOpportunityEur": "Valore delle opportunità chiuse senza pagamento nella coorte, deduplicate per preventivo, proposta voucher o tentativo in assenza di un identificatore comune.",
-      "commercial.lostCheckoutRevenueEur": "Valore totale dei checkout iniziati nel periodo ma rimasti non pagati.",
+      "commercial.uniqueUnconvertedOpportunityEur": "Somma degli importi noti dell’ultimo tentativo di ogni opportunità chiusa. Deduplicazione per preventivo, proposta voucher o associazione verificata sessione–carrello.",
+      "commercial.lostCheckoutRevenueEur": "Alias storico per il valore dei checkout senza pagamento. Comprende gli aperti.",
+      "commercial.cartBalance": "Ultimo contenuto osservato per carrello nel periodo. Il valore riflette i prezzi di listino delle rilevazioni complete.",
       "commercial.potentialCartRevenueEur":
         "Somma prezzi registrati × quantità aggiunte nel periodo; null se mancano prezzi. Include successive rimozioni e aggiunte ripetute.",
       "commercial.lostCartRevenueEur":

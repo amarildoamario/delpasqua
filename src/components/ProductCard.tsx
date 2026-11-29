@@ -380,6 +380,7 @@ export default function ProductCard({
         variantKey: variantIdToAdd,
         data: {
           qty: result.addedQty,
+          selectionMethod: "direct",
           unitPriceCents: typeof product.priceCents === "number" ? product.priceCents : null,
           slug: product.slug,
         },
