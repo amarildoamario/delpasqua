@@ -137,3 +137,20 @@ test("late batches check the persisted browser exclusion inside the ingestion qu
   } };
   assert.equal(await saveAnalyticsBatch(db, [event()], request(), now), 0);
 });
+
+test("requests carrying an active admin_session cookie pass its hash to the single SQL query", async () => {
+  const adminReq = new Request("https://delpasqua.com/api/analytics/", {
+    headers: {
+      "user-agent": "Mozilla/5.0 Chrome/130",
+      cookie: "admin_session=my-active-admin-session-token-123456",
+    },
+  });
+  let seenHash: unknown = null;
+  const db = { $executeRaw: async (sql: TemplateStringsArray, ...values: unknown[]) => {
+    assert.match(sql.join("?"), /"AdminSession"/);
+    seenHash = values[3];
+    return 1;
+  } };
+  assert.equal(await saveAnalyticsBatch(db, [event()], adminReq, now), 1);
+  assert.match(String(seenHash), /^[a-f0-9]{64}$/);
+});

@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient } from "@/generated/prisma";
 import { analyticsVisitorCookie, hasAnalyticsExclusion } from "@/lib/analytics/exclusion";
 import type { TrafficScope } from "@/lib/analytics/traffic";
-import { ACTIVE_EXCLUSION, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
+import { ACTIVE_EXCLUSION, adminSessionTokenHash, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
 
 export const CHECKOUT_INTERNAL = "CHECKOUT_INTERNAL_BROWSER";
 export const CHECKOUT_EXTERNAL = "CHECKOUT_CUSTOMER_BROWSER";
@@ -46,9 +46,20 @@ export function checkoutMatchesScope(order: { events?: { type?: string }[]; inte
   return scope === "all" || (order.internal || internalCheckout(order)) === (scope === "internal");
 }
 
-export async function requestCheckoutExcluded(db: Pick<PrismaClient, "analyticsEvent">, req: Request) {
+export async function requestCheckoutExcluded(
+  db: Pick<PrismaClient, "analyticsEvent"> & Partial<Pick<PrismaClient, "adminSession">>,
+  req: Request,
+) {
   const cookies = req.headers.get("cookie") ?? "";
   if (hasAnalyticsExclusion(cookies) || cookies.split(/;\s*/).includes("internal=1")) return true;
+  const adminTokenHash = adminSessionTokenHash(req);
+  if (adminTokenHash && db.adminSession) {
+    const activeAdmin = await db.adminSession.findFirst({
+      where: { tokenHash: adminTokenHash, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true },
+    });
+    if (activeAdmin) return true;
+  }
   const signedVisitor = internalBrowserVisitor(req);
   const visitorId = analyticsVisitorCookie(cookies);
   const env = analyticsEnvironment(req.url);

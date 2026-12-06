@@ -11,6 +11,10 @@ import {
 import { rateLimit } from "@/lib/server/rateLimit";
 import { enforceBodyLimit } from "@/lib/server/bodyLimit";
 import { AdminLoginSchema } from "@/lib/server/schemas";
+import { ANALYTICS_EXCLUSION_MAX_AGE } from "@/lib/analytics/exclusion";
+import { ensureAdminBrowserInternal } from "@/lib/server/analyticsExclusion";
+import { INTERNAL_BROWSER_COOKIE, internalBrowserCookieOptions } from "@/lib/server/internalTrafficCookie";
+import { prisma, databaseReadOnly } from "@/lib/server/prisma";
 
 export async function POST(req: Request) {
   try {
@@ -68,6 +72,20 @@ export async function POST(req: Request) {
       path: "/",
       maxAge: ttl,
     });
+
+    if (!databaseReadOnly) {
+      try {
+        const { token: internalToken } = await ensureAdminBrowserInternal(prisma, req);
+        if (internalToken) {
+          res.cookies.set(INTERNAL_BROWSER_COOKIE, internalToken, {
+            ...internalBrowserCookieOptions(req, ANALYTICS_EXCLUSION_MAX_AGE),
+            httpOnly: true,
+          });
+        }
+      } catch (internalErr) {
+        console.warn("[LOGIN] Could not auto-mark admin browser as internal:", internalErr);
+      }
+    }
 
     return res;
   } catch (e) {

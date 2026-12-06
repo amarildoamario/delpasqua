@@ -11,9 +11,21 @@ import {
   FileText,
   Info,
   Loader2,
+  RefreshCw,
+  RotateCcw,
   Upload,
 } from "lucide-react";
 import { adminFetch } from "@/lib/client/adminFetch";
+import {
+  applyManualOverrideChange,
+  clearAllManualGrossOverrides,
+  clearManualOverrideField,
+  computeMonthLeonardoShareCents,
+  findOutdatedManualGrossMonths,
+  type ContiLeonardoEditableField as EditableField,
+  type ContiLeonardoMonthData as MonthData,
+  type ContiLeonardoOverrideData as OverrideData,
+} from "@/lib/contiLeonardo";
 
 declare global {
   interface Window {
@@ -30,34 +42,6 @@ declare global {
     };
   }
 }
-
-type MonthData = {
-  autoGrossCents: number;
-  recordedOrderRefundCents?: number;
-  autoShippingCents: number;
-  autoVatCents: number;
-  autoStripeFeeCents: number;
-  orderCount: number;
-  tastingCount: number;
-  autoTastingGrossCents: number;
-  autoTastingVatCents: number;
-  leonardoShareCents: number;
-};
-
-type OverrideData = {
-  manualGrossCents?: number;
-  manualVatCents?: number;
-  manualStripeFeeCents?: number;
-  manualGlsCents?: number;
-  pdfGlsFileName?: string;
-  pdfGlsTotalCents?: number;
-};
-
-type EditableField =
-  | "manualGrossCents"
-  | "manualVatCents"
-  | "manualStripeFeeCents"
-  | "manualGlsCents";
 
 type ParsedGlsInvoice = {
   invoiceNumber: string;
@@ -115,7 +99,7 @@ export default function ContiLeonardoPage() {
     setLoading(true);
     setLoadFailed(false);
     try {
-      const res = await adminFetch("/api/admin/conti-leonardo");
+      const res = await adminFetch("/api/admin/conti-leonardo", { cache: "no-store" });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error("Caricamento fallito");
       setMonthsData(json.monthsData || {});
@@ -156,31 +140,42 @@ export default function ContiLeonardoPage() {
   const handleOverrideChange = (
     month: string,
     field: EditableField,
-    valueStr: string
+    valueStr: string,
+    currentValueCents: number,
+    autoValueCents: number
   ) => {
-    const cleanStr = valueStr.replace(/[^\d,.]/g, "").replace(",", ".").trim();
-    const valueNum = parseFloat(cleanStr);
-    const valueCents = Number.isNaN(valueNum) ? undefined : Math.round(valueNum * 100);
+    const result = applyManualOverrideChange({
+      overrides,
+      month,
+      field,
+      valueStr,
+      currentValueCents,
+      autoValueCents,
+    });
+    if (!result.changed) return;
 
-    const nextMonthOverrides: OverrideData = {
-      ...(overrides[month] || {}),
-      [field]: valueCents,
-    };
-
-    if (nextMonthOverrides[field] === undefined) {
-      delete nextMonthOverrides[field];
-    }
-
-    const updatedOverrides = { ...overrides };
-    if (Object.keys(nextMonthOverrides).length === 0) {
-      delete updatedOverrides[month];
-    } else {
-      updatedOverrides[month] = nextMonthOverrides;
-    }
-
-    setOverrides(updatedOverrides);
-    saveOverrides(updatedOverrides);
+    setOverrides(result.overrides);
+    void saveOverrides(result.overrides);
   };
+
+  const handleResetField = (month: string, field: EditableField) => {
+    const updatedOverrides = clearManualOverrideField(overrides, month, field);
+    if (updatedOverrides === overrides) return;
+    setOverrides(updatedOverrides);
+    void saveOverrides(updatedOverrides);
+  };
+
+  const handleSyncAutomaticRevenue = () => {
+    const updatedOverrides = clearAllManualGrossOverrides(overrides);
+    if (updatedOverrides === overrides) return;
+    setOverrides(updatedOverrides);
+    void saveOverrides(updatedOverrides);
+  };
+
+  const manualGrossOverrides = useMemo(
+    () => findOutdatedManualGrossMonths(monthsData, overrides),
+    [monthsData, overrides]
+  );
 
   const allMonths = useMemo(() => {
     const monthsSet = new Set<string>([
@@ -251,7 +246,7 @@ export default function ContiLeonardoPage() {
         autoStripeCents: db.autoStripeFeeCents,
         actualStripeCents,
         isStripeOverridden: ov.manualStripeFeeCents !== undefined,
-        leonardoShareCents: db.leonardoShareCents,
+        leonardoShareCents: computeMonthLeonardoShareCents(db, ov),
         pdfGlsFileName: ov.pdfGlsFileName,
       };
     });
@@ -470,18 +465,30 @@ export default function ContiLeonardoPage() {
           subtitle="Fatturato dello shop e delle degustazioni, spedizioni, IVA, commissioni Stripe e quota Leonardo."
         />
 
-        <div className="flex items-center gap-2 self-start rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-600 shadow-sm sm:self-center">
-          {saving ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-neutral-500" />
-              <span>Salvataggio...</span>
-            </>
-          ) : saveFailed || loadFailed || loading ? null : (
-            <>
-              <CheckCircle className="h-3.5 w-3.5 text-emerald-500" />
-              <span>Tutti i dati sono salvati</span>
-            </>
-          )}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+          <button
+            type="button"
+            onClick={() => void fetchData()}
+            disabled={loading || saving}
+            className="inline-flex items-center gap-1.5 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-700 shadow-sm transition-colors hover:bg-neutral-50 disabled:opacity-50"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
+            <span>Aggiorna</span>
+          </button>
+
+          <div className="flex items-center gap-2 rounded-full border border-neutral-200 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-600 shadow-sm">
+            {saving ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-neutral-500" />
+                <span>Salvataggio...</span>
+              </>
+            ) : saveFailed || loadFailed || loading ? null : (
+              <>
+                <CheckCircle className="h-3.5 w-3.5 text-emerald-500" />
+                <span>Tutti i dati sono salvati</span>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -494,6 +501,36 @@ export default function ContiLeonardoPage() {
         <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Salvataggio delle rettifiche fallito. <button type="button" onClick={() => saveOverrides(overrides)} className="underline">Riprova</button>
         </p>
+      )}
+      {!loading && !loadFailed && manualGrossOverrides.length > 0 && (
+        <div
+          role="status"
+          className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="space-y-1">
+            <div className="font-bold">
+              Fatturato bloccato da una modifica manuale su {manualGrossOverrides.length === 1 ? "un mese" : `${manualGrossOverrides.length} mesi`}
+            </div>
+            <p className="text-xs leading-relaxed text-amber-900">
+              {manualGrossOverrides
+                .map(
+                  (item) =>
+                    `${item.month}: manuale ${euro(item.manualGrossCents)} vs automatico ${euro(item.autoGrossCents)}`
+                )
+                .join(" · ")}
+              . Rimuovendo il blocco manuale, il fatturato e la quota Leonardo si aggiornano automaticamente da ordini, preventivi, voucher e degustazioni (le spese GLS restano salvate).
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleSyncAutomaticRevenue}
+            disabled={saving}
+            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-neutral-900 px-3.5 py-2 text-xs font-extrabold text-white transition-colors hover:bg-neutral-800 disabled:opacity-50"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>Sincronizza fatturato automatico</span>
+          </button>
+        </div>
       )}
       {!loading && !loadFailed && (
         <p className="text-xs text-neutral-600">
@@ -769,7 +806,7 @@ export default function ContiLeonardoPage() {
               Registro Mensile Contabilita
             </h3>
             <p className="text-xs font-semibold text-neutral-600">
-              Ogni input manuale sovrascrive il dato automatico del mese.
+              I totali si aggiornano automaticamente da ordini, preventivi, voucher e degustazioni. Modifica un campo solo se vuoi inserire una rettifica manuale; usa &ldquo;Auto&rdquo; per tornare al calcolo automatico.
             </p>
           </div>
 
@@ -842,23 +879,37 @@ export default function ContiLeonardoPage() {
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
-                  <label className="block space-y-1">
+                  <div className="block space-y-1">
                     <span className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wide text-neutral-700">
                       <span>Fatturato</span>
+                      {detail.isGrossOverridden ? (
+                        <button
+                          type="button"
+                          onClick={() => handleResetField(detail.month, "manualGrossCents")}
+                          className="inline-flex items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950 hover:bg-amber-300"
+                          title="Ripristina fatturato automatico"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          <span>Auto</span>
+                        </button>
+                      ) : null}
                     </span>
                     <span className="block text-[10px] font-semibold text-neutral-500 tabular-nums">
                       Auto {euro(detail.autoGrossCents)}
                     </span>
                     <input
-                      key={`${detail.month}-mobile-gross-${detail.actualGrossCents}`}
+                      key={`${detail.month}-mobile-gross-${detail.actualGrossCents}-${detail.isGrossOverridden}`}
                       type="text"
                       inputMode="decimal"
+                      aria-label={`Fatturato ${detail.month}`}
                       defaultValue={centsToInputValue(detail.actualGrossCents)}
                       onBlur={(event) =>
                         handleOverrideChange(
                           detail.month,
                           "manualGrossCents",
-                          event.target.value
+                          event.target.value,
+                          detail.actualGrossCents,
+                          detail.autoGrossCents
                         )
                       }
                       className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-2 text-right text-base font-black tabular-nums text-black transition-colors focus:border-black focus:outline-none ${
@@ -867,34 +918,50 @@ export default function ContiLeonardoPage() {
                           : ""
                       }`}
                     />
-                  </label>
+                  </div>
 
-                  <label className="block space-y-1">
+                  <div className="block space-y-1">
                     <span className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wide text-neutral-700">
                       <span>Spedizioni</span>
-                      {detail.pdfGlsFileName ? (
-                        <span
-                          className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800"
-                          title={`Caricata fattura GLS: ${detail.pdfGlsFileName}`}
-                        >
-                          PDF
-                        </span>
-                      ) : null}
+                      <span className="flex items-center gap-1">
+                        {detail.pdfGlsFileName ? (
+                          <span
+                            className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800"
+                            title={`Caricata fattura GLS: ${detail.pdfGlsFileName}`}
+                          >
+                            PDF
+                          </span>
+                        ) : null}
+                        {detail.isShippingOverridden ? (
+                          <button
+                            type="button"
+                            onClick={() => handleResetField(detail.month, "manualGlsCents")}
+                            className="inline-flex items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950 hover:bg-amber-300"
+                            title="Ripristina spedizioni automatiche"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            <span>Auto</span>
+                          </button>
+                        ) : null}
+                      </span>
                     </span>
                     <span className="block text-[10px] font-semibold text-neutral-500 tabular-nums">
                       Auto {euro(detail.autoShippingCents)}
                     </span>
                     <input
-                      key={`${detail.month}-mobile-shipping-${detail.actualShippingCents}`}
+                      key={`${detail.month}-mobile-shipping-${detail.actualShippingCents}-${detail.isShippingOverridden}`}
                       type="text"
                       inputMode="decimal"
+                      aria-label={`Spedizioni ${detail.month}`}
                       placeholder="0.00"
                       defaultValue={centsToInputValue(detail.actualShippingCents, true)}
                       onBlur={(event) =>
                         handleOverrideChange(
                           detail.month,
                           "manualGlsCents",
-                          event.target.value
+                          event.target.value,
+                          detail.actualShippingCents,
+                          detail.autoShippingCents
                         )
                       }
                       className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-2 text-right text-base font-black tabular-nums text-black transition-colors focus:border-black focus:outline-none ${
@@ -905,25 +972,39 @@ export default function ContiLeonardoPage() {
                             : ""
                       }`}
                     />
-                  </label>
+                  </div>
 
-                  <label className="block space-y-1">
+                  <div className="block space-y-1">
                     <span className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wide text-neutral-700">
                       <span>IVA</span>
+                      {detail.isVatOverridden ? (
+                        <button
+                          type="button"
+                          onClick={() => handleResetField(detail.month, "manualVatCents")}
+                          className="inline-flex items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950 hover:bg-amber-300"
+                          title="Ripristina IVA automatica"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          <span>Auto</span>
+                        </button>
+                      ) : null}
                     </span>
                     <span className="block text-[10px] font-semibold text-neutral-500 tabular-nums">
                       Auto {euro(detail.autoVatCents)}
                     </span>
                     <input
-                      key={`${detail.month}-mobile-vat-${detail.actualVatCents}`}
+                      key={`${detail.month}-mobile-vat-${detail.actualVatCents}-${detail.isVatOverridden}`}
                       type="text"
                       inputMode="decimal"
+                      aria-label={`IVA ${detail.month}`}
                       defaultValue={centsToInputValue(detail.actualVatCents)}
                       onBlur={(event) =>
                         handleOverrideChange(
                           detail.month,
                           "manualVatCents",
-                          event.target.value
+                          event.target.value,
+                          detail.actualVatCents,
+                          detail.autoVatCents
                         )
                       }
                       className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-2 text-right text-base font-black tabular-nums text-black transition-colors focus:border-black focus:outline-none ${
@@ -932,25 +1013,39 @@ export default function ContiLeonardoPage() {
                           : ""
                       }`}
                     />
-                  </label>
+                  </div>
 
-                  <label className="block space-y-1">
+                  <div className="block space-y-1">
                     <span className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wide text-neutral-700">
                       <span>Stripe</span>
+                      {detail.isStripeOverridden ? (
+                        <button
+                          type="button"
+                          onClick={() => handleResetField(detail.month, "manualStripeFeeCents")}
+                          className="inline-flex items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950 hover:bg-amber-300"
+                          title="Ripristina commissioni Stripe automatiche"
+                        >
+                          <RotateCcw className="h-2.5 w-2.5" />
+                          <span>Auto</span>
+                        </button>
+                      ) : null}
                     </span>
                     <span className="block text-[10px] font-semibold text-neutral-500 tabular-nums">
                       Auto {euro(detail.autoStripeCents)}
                     </span>
                     <input
-                      key={`${detail.month}-mobile-stripe-${detail.actualStripeCents}`}
+                      key={`${detail.month}-mobile-stripe-${detail.actualStripeCents}-${detail.isStripeOverridden}`}
                       type="text"
                       inputMode="decimal"
+                      aria-label={`Stripe ${detail.month}`}
                       defaultValue={centsToInputValue(detail.actualStripeCents)}
                       onBlur={(event) =>
                         handleOverrideChange(
                           detail.month,
                           "manualStripeFeeCents",
-                          event.target.value
+                          event.target.value,
+                          detail.actualStripeCents,
+                          detail.autoStripeCents
                         )
                       }
                       className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-2 text-right text-base font-black tabular-nums text-black transition-colors focus:border-black focus:outline-none ${
@@ -959,7 +1054,7 @@ export default function ContiLeonardoPage() {
                           : ""
                       }`}
                     />
-                  </label>
+                  </div>
                 </div>
               </div>
             ))}
@@ -1010,19 +1105,32 @@ export default function ContiLeonardoPage() {
                     </td>
 
                     <td className="px-4 py-3.5 text-right align-middle">
-                      <div className="inline-flex w-32 flex-col items-end gap-1">
-                        <div className="text-[10px] font-semibold text-neutral-500 tabular-nums">
-                          Auto {euro(detail.autoGrossCents)}
+                      <div className="inline-flex w-36 flex-col items-end gap-1">
+                        <div className="flex w-full items-center justify-end gap-1.5 text-[10px] font-semibold text-neutral-500 tabular-nums">
+                          {detail.isGrossOverridden ? (
+                            <button
+                              type="button"
+                              onClick={() => handleResetField(detail.month, "manualGrossCents")}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-amber-950 hover:bg-amber-300"
+                              title="Ripristina fatturato automatico"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              <span>Auto</span>
+                            </button>
+                          ) : null}
+                          <span>Auto {euro(detail.autoGrossCents)}</span>
                         </div>
                         <input
-                          key={`${detail.month}-gross-${detail.actualGrossCents}`}
+                          key={`${detail.month}-gross-${detail.actualGrossCents}-${detail.isGrossOverridden}`}
                           type="text"
                           defaultValue={centsToInputValue(detail.actualGrossCents)}
                           onBlur={(event) =>
                             handleOverrideChange(
                               detail.month,
                               "manualGrossCents",
-                              event.target.value
+                              event.target.value,
+                              detail.actualGrossCents,
+                              detail.autoGrossCents
                             )
                           }
                           className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-1.5 text-right text-xs font-extrabold tabular-nums text-neutral-950 transition-colors focus:border-neutral-950 focus:outline-none ${
@@ -1040,7 +1148,7 @@ export default function ContiLeonardoPage() {
                     </td>
 
                     <td className="px-4 py-3.5 text-right align-middle">
-                      <div className="inline-flex w-32 flex-col items-end gap-1">
+                      <div className="inline-flex w-36 flex-col items-end gap-1">
                         <div className="flex w-full items-center justify-end gap-1.5 text-[10px] font-semibold text-neutral-500 tabular-nums">
                           {detail.pdfGlsFileName ? (
                             <span
@@ -1050,10 +1158,21 @@ export default function ContiLeonardoPage() {
                               PDF
                             </span>
                           ) : null}
+                          {detail.isShippingOverridden ? (
+                            <button
+                              type="button"
+                              onClick={() => handleResetField(detail.month, "manualGlsCents")}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-amber-950 hover:bg-amber-300"
+                              title="Ripristina spedizioni automatiche"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              <span>Auto</span>
+                            </button>
+                          ) : null}
                           <span>Auto {euro(detail.autoShippingCents)}</span>
                         </div>
                         <input
-                          key={`${detail.month}-shipping-${detail.actualShippingCents}`}
+                          key={`${detail.month}-shipping-${detail.actualShippingCents}-${detail.isShippingOverridden}`}
                           type="text"
                           placeholder="0.00"
                           defaultValue={centsToInputValue(
@@ -1064,7 +1183,9 @@ export default function ContiLeonardoPage() {
                             handleOverrideChange(
                               detail.month,
                               "manualGlsCents",
-                              event.target.value
+                              event.target.value,
+                              detail.actualShippingCents,
+                              detail.autoShippingCents
                             )
                           }
                           className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-1.5 text-right text-xs font-extrabold tabular-nums text-neutral-950 transition-colors focus:border-neutral-950 focus:outline-none ${
@@ -1084,19 +1205,32 @@ export default function ContiLeonardoPage() {
                     </td>
 
                     <td className="px-4 py-3.5 text-right align-middle">
-                      <div className="inline-flex w-32 flex-col items-end gap-1">
-                        <div className="text-[10px] font-semibold text-neutral-500 tabular-nums">
-                          Auto {euro(detail.autoVatCents)}
+                      <div className="inline-flex w-36 flex-col items-end gap-1">
+                        <div className="flex w-full items-center justify-end gap-1.5 text-[10px] font-semibold text-neutral-500 tabular-nums">
+                          {detail.isVatOverridden ? (
+                            <button
+                              type="button"
+                              onClick={() => handleResetField(detail.month, "manualVatCents")}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-amber-950 hover:bg-amber-300"
+                              title="Ripristina IVA automatica"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              <span>Auto</span>
+                            </button>
+                          ) : null}
+                          <span>Auto {euro(detail.autoVatCents)}</span>
                         </div>
                         <input
-                          key={`${detail.month}-vat-${detail.actualVatCents}`}
+                          key={`${detail.month}-vat-${detail.actualVatCents}-${detail.isVatOverridden}`}
                           type="text"
                           defaultValue={centsToInputValue(detail.actualVatCents)}
                           onBlur={(event) =>
                             handleOverrideChange(
                               detail.month,
                               "manualVatCents",
-                              event.target.value
+                              event.target.value,
+                              detail.actualVatCents,
+                              detail.autoVatCents
                             )
                           }
                           className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-1.5 text-right text-xs font-extrabold tabular-nums text-neutral-950 transition-colors focus:border-neutral-950 focus:outline-none ${
@@ -1114,19 +1248,32 @@ export default function ContiLeonardoPage() {
                     </td>
 
                     <td className="px-4 py-3.5 text-right align-middle">
-                      <div className="inline-flex w-32 flex-col items-end gap-1">
-                        <div className="text-[10px] font-semibold text-neutral-500 tabular-nums">
-                          Auto {euro(detail.autoStripeCents)}
+                      <div className="inline-flex w-36 flex-col items-end gap-1">
+                        <div className="flex w-full items-center justify-end gap-1.5 text-[10px] font-semibold text-neutral-500 tabular-nums">
+                          {detail.isStripeOverridden ? (
+                            <button
+                              type="button"
+                              onClick={() => handleResetField(detail.month, "manualStripeFeeCents")}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-amber-950 hover:bg-amber-300"
+                              title="Ripristina commissioni Stripe automatiche"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              <span>Auto</span>
+                            </button>
+                          ) : null}
+                          <span>Auto {euro(detail.autoStripeCents)}</span>
                         </div>
                         <input
-                          key={`${detail.month}-stripe-${detail.actualStripeCents}`}
+                          key={`${detail.month}-stripe-${detail.actualStripeCents}-${detail.isStripeOverridden}`}
                           type="text"
                           defaultValue={centsToInputValue(detail.actualStripeCents)}
                           onBlur={(event) =>
                             handleOverrideChange(
                               detail.month,
                               "manualStripeFeeCents",
-                              event.target.value
+                              event.target.value,
+                              detail.actualStripeCents,
+                              detail.autoStripeCents
                             )
                           }
                           className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-1.5 text-right text-xs font-extrabold tabular-nums text-neutral-950 transition-colors focus:border-neutral-950 focus:outline-none ${

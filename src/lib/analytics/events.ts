@@ -40,5 +40,5 @@ export function isVoucherCheckoutPath(path: string) {
 }
 
 export function isAdminPath(path: string) {
-  return /^\/(?:[a-z]{2}\/)?(?:admin|developer)(?:\/|$)/.test(path);
+  return /^\/(?:[a-z]{2}\/)?(?:admin|developer|login)(?:\/|$)/.test(path);
 }

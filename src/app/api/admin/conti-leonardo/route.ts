@@ -1,4 +1,5 @@
 export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 import { prisma } from "@/lib/server/prisma";
 import { requireAdminApi } from "@/lib/server/adminAuth";
@@ -48,6 +49,7 @@ export async function GET(req: Request) {
         tastingCount: row?.tastingPayments ?? 0,
         autoTastingGrossCents: row?.tastingGross ?? 0,
         autoTastingVatCents: row?.tastingVat ?? 0,
+        autoLeonardoShareCents: row?.leonardo ?? 0,
         leonardoShareCents: overrides[month]?.manualGrossCents !== undefined
           ? Math.round(overrides[month].manualGrossCents * 0.1)
           : row?.leonardo ?? 0,
@@ -56,15 +58,18 @@ export async function GET(req: Request) {
     }));
 
     return guard.attach(
-      NextResponse.json({
-        ok: true,
-        vatRate,
-        tastingVatRate: TASTING_VAT_PERCENT,
-        unresolvedTastingPayments: ledger.unresolvedTastingPayments,
-        monthsData,
-        overrides,
-        hierarchy: ["manual", "stripe", "database", "estimate"],
-      })
+      NextResponse.json(
+        {
+          ok: true,
+          vatRate,
+          tastingVatRate: TASTING_VAT_PERCENT,
+          unresolvedTastingPayments: ledger.unresolvedTastingPayments,
+          monthsData,
+          overrides,
+          hierarchy: ["manual", "stripe", "database", "estimate"],
+        },
+        { headers: { "Cache-Control": "no-store" } },
+      )
     );
   } catch (error) {
     console.error("[CONTI LEONARDO GET ERROR]", error);

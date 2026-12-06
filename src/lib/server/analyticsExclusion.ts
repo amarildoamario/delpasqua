@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PrismaClient } from "@/generated/prisma";
 import { analyticsVisitorCookie } from "@/lib/analytics/exclusion";
 import { excludeCheckoutHistory } from "./checkoutAudience";
-import { ACTIVE_EXCLUSION, REVOKED_EXCLUSION, analyticsEnvironment, exclusionId, internalBrowserVisitor, signInternalBrowser } from "./internalTrafficCookie";
+import { ACTIVE_EXCLUSION, REVOKED_EXCLUSION, analyticsEnvironment, exclusionId, internalBrowserVisitor, signInternalBrowser, trySignInternalBrowser } from "./internalTrafficCookie";
 import { requestAnalyticsIdentity } from "./orderAnalytics";
 
 export function exclusionVisitor(req: Request) {
@@ -49,15 +49,79 @@ async function classifyHistory(db: HistoryDb, env: string, identity: HistoryIden
   return { events: result.count, checkouts };
 }
 
+function defaultAdminLabel(req: Request) {
+  const ua = req.headers.get("user-agent") ?? "";
+  if (/ipad|tablet/i.test(ua)) return "Account admin · Tablet";
+  if (/mobi|android|iphone/i.test(ua)) return "Account admin · Mobile";
+  return "Account admin · Desktop";
+}
+
+async function ensureBrowserMarker(
+  db: Pick<PrismaClient, "analyticsEvent">,
+  env: string,
+  visitorId: string,
+  defaultLabel: string,
+) {
+  const id = exclusionId(env, visitorId);
+  const existing = await db.analyticsEvent.findUnique({ where: { id }, select: { type: true, data: true } });
+  if (existing) {
+    if (existing.type === ACTIVE_EXCLUSION) return;
+    const hasLabel = existing.data && typeof existing.data === "object" && !Array.isArray(existing.data)
+      && typeof (existing.data as Record<string, unknown>).label === "string";
+    await db.analyticsEvent.update({
+      where: { id },
+      data: { type: ACTIVE_EXCLUSION, isInternal: true, ...(hasLabel ? {} : { data: { label: defaultLabel } }) },
+    });
+    return;
+  }
+  await db.analyticsEvent.create({
+    data: { id, visitorId, sessionId: randomUUID(), type: ACTIVE_EXCLUSION, env, isInternal: true, data: { label: defaultLabel } },
+  });
+}
+
 export async function registerInternalBrowser(db: Pick<PrismaClient, "$transaction">, req: Request, label: string) {
   const { env, ...identity } = requestAnalyticsIdentity(req);
   const visitorId = internalBrowserVisitor(req) ?? identity.visitorId ?? randomUUID();
   const token = signInternalBrowser(env, visitorId);
   const counts = await db.$transaction(async (tx) => {
     await saveBrowserMarker(tx, env, visitorId, label);
+    if (identity.visitorId && identity.visitorId !== visitorId) {
+      await saveBrowserMarker(tx, env, identity.visitorId, label);
+    }
     return classifyHistory(tx, env, identity);
   });
   return { ...counts, token };
+}
+
+export async function ensureAdminBrowserInternal(
+  db: Pick<PrismaClient, "$transaction">,
+  req: Request,
+  options: { respectRevocation?: boolean } = {},
+) {
+  const { env, ...identity } = requestAnalyticsIdentity(req);
+  const signedVisitor = internalBrowserVisitor(req);
+  const visitorId = signedVisitor ?? identity.visitorId ?? randomUUID();
+  const label = defaultAdminLabel(req);
+  const candidateIds = [...new Set([signedVisitor, identity.visitorId].filter((id): id is string => Boolean(id)))];
+
+  const result = await db.$transaction(async (tx) => {
+    if (options.respectRevocation && candidateIds.length > 0) {
+      const revoked = await tx.analyticsEvent.findFirst({
+        where: { id: { in: candidateIds.map((id) => exclusionId(env, id)) }, type: REVOKED_EXCLUSION },
+        select: { id: true },
+      });
+      if (revoked) return { events: 0, checkouts: 0, skipped: true };
+    }
+    await ensureBrowserMarker(tx, env, visitorId, label);
+    if (identity.visitorId && identity.visitorId !== visitorId) {
+      await ensureBrowserMarker(tx, env, identity.visitorId, label);
+    }
+    const counts = await classifyHistory(tx, env, identity);
+    return { ...counts, skipped: false };
+  });
+
+  const token = result.skipped ? null : trySignInternalBrowser(env, visitorId);
+  return { ...result, token };
 }
 
 export function classifyInternalHistory(db: Pick<PrismaClient, "$transaction">, req: Request, identity: HistoryIdentity) {

@@ -7,7 +7,7 @@ import { acquisitionSource } from "@/lib/analytics/acquisition";
 import { analyticsCookieValue, hasAnalyticsExclusion } from "@/lib/analytics/exclusion";
 import { blogProductClickData } from "@/lib/analytics/blogProductClick";
 import { isCartSelectionMethod, parseCartSnapshot } from "@/lib/analytics/cartSnapshot";
-import { ACTIVE_EXCLUSION, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
+import { ACTIVE_EXCLUSION, adminSessionTokenHash, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
 
 type IncomingEvent = z.infer<typeof AnalyticsEventSchema>;
 type Writer = { $executeRaw: (sql: TemplateStringsArray, ...values: unknown[]) => Promise<number> };
@@ -89,6 +89,7 @@ export async function saveAnalyticsBatch(db: Writer, events: IncomingEvent[], re
   if (!rows.length) return 0;
   const signedVisitor = internalBrowserVisitor(req);
   const marker = signedVisitor ? exclusionId(analyticsEnvironment(req.url), signedVisitor) : null;
+  const adminTokenHash = adminSessionTokenHash(req);
   // Exactly one parameterized SQL statement per nonempty batch. Existing primary
   // keys deduplicate retries; no read-before-write and no schema migration needed.
   // Purchases must reference a paid commercial order, checked inside the same query.
@@ -105,7 +106,10 @@ export async function saveAnalyticsBatch(db: Writer, events: IncomingEvent[], re
         SELECT 1 FROM "AnalyticsEvent" excluded
         WHERE excluded.id IN ('ana-excluded-' || e.env || '-' || e."visitorId", ${marker})
           AND excluded.type = ${ACTIVE_EXCLUSION} AND excluded."isInternal" = true
-      )) AS "effectiveInternal"
+      ) OR (${adminTokenHash}::text IS NOT NULL AND EXISTS (
+        SELECT 1 FROM "AdminSession" s
+        WHERE s."tokenHash" = ${adminTokenHash} AND s."revokedAt" IS NULL AND s."expiresAt" > NOW()
+      ))) AS "effectiveInternal"
       FROM incoming e
     )
     INSERT INTO "AnalyticsEvent" AS existing (

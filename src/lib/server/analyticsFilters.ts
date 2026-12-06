@@ -6,7 +6,7 @@ export function analyticsQuality(scope: TrafficScope = "commercial") {
   return scope === "all" ? { env: "prod" } : { env: "prod", isInternal: scope === "internal" };
 }
 const prefixes = ["", ...locales.map((locale) => `/${locale}`)];
-const routes = ["checkout", "payment", "payments", "stripe", "api", "_next", "admin", "developer", "voucher"];
+const routes = ["checkout", "payment", "payments", "stripe", "api", "_next", "admin", "developer", "login", "voucher"];
 export const SITE_ANALYTICS_FILTER = {
   NOT: prefixes.flatMap((locale) => routes.flatMap((route) => [
     { path: { equals: `${locale}/${route}` } },

@@ -18,6 +18,19 @@ test("browser exclusion is explicit, survives a lost opt-out cookie, and never g
   assert.equal(await requestCheckoutExcluded(db, req("")), false);
 });
 
+test("requestCheckoutExcluded excludes requests with an active admin_session", async () => {
+  const db = {
+    analyticsEvent: { findUnique: async () => null },
+    adminSession: {
+      findFirst: async ({ where }: { where: { tokenHash: string } }) =>
+        where.tokenHash ? { id: "admin-sess-1" } : null,
+    },
+  } as unknown as Pick<PrismaClient, "analyticsEvent" | "adminSession">;
+  const req = (cookie: string) => new Request("https://delpasqua.com/api/order/", { headers: { cookie } });
+  assert.equal(await requestCheckoutExcluded(db, req("admin_session=active-admin-token-1234567890")), true);
+  assert.equal(await requestCheckoutExcluded(db, req("v_id=customer-phone")), false);
+});
+
 test("owner-only attempts disappear from lost checkout count/value; external use of a shared quote and real payments survive", () => {
   const start = new Date("2026-11-15T00:00:00Z"), end = new Date("2026-11-16T00:00:00Z");
   const at = new Date("2026-11-15T12:00:00Z");

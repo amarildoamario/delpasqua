@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { ANALYTICS_EXCLUSION_COOKIE, ANALYTICS_EXCLUSION_MAX_AGE, analyticsCookieDomain, validAnalyticsId } from "@/lib/analytics/exclusion";
+import { ANALYTICS_EXCLUSION_COOKIE, ANALYTICS_EXCLUSION_MAX_AGE, validAnalyticsId } from "@/lib/analytics/exclusion";
 import { requireAdminApi } from "@/lib/server/adminAuth";
-import { classifyInternalHistory, listInternalBrowsers, registerInternalBrowser, revokeInternalBrowser } from "@/lib/server/analyticsExclusion";
+import { classifyInternalHistory, ensureAdminBrowserInternal, listInternalBrowsers, registerInternalBrowser, revokeInternalBrowser } from "@/lib/server/analyticsExclusion";
 import { enforceBodyLimit } from "@/lib/server/bodyLimit";
-import { INTERNAL_BROWSER_COOKIE, internalBrowserVisitor } from "@/lib/server/internalTrafficCookie";
+import { INTERNAL_BROWSER_COOKIE, internalBrowserCookieOptions, internalBrowserVisitor } from "@/lib/server/internalTrafficCookie";
 import { prisma } from "@/lib/server/prisma";
 
 export const runtime = "nodejs";
@@ -14,14 +14,10 @@ const headers = { "Cache-Control": "no-store" };
 const identity = z.string().refine(validAnalyticsId);
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("register"), label: z.string().trim().min(1).max(60) }),
+  z.object({ action: z.literal("sync") }),
   z.object({ action: z.literal("revoke"), visitorId: identity }),
   z.object({ action: z.literal("history"), key: z.enum(["visitorId", "sessionId", "cartId"]), id: identity }),
 ]);
-
-function browserCookieOptions(req: Request, maxAge: number) {
-  const { hostname, protocol } = new URL(req.url);
-  return { domain: analyticsCookieDomain(hostname), path: "/", sameSite: "lax" as const, secure: protocol === "https:", maxAge };
-}
 
 export async function GET(req: Request) {
   const guard = await requireAdminApi(req, { csrf: false });
@@ -41,8 +37,16 @@ export async function POST(req: Request) {
     if (action.action === "register") {
       const { token, ...counts } = await registerInternalBrowser(prisma, req, action.label);
       const response = NextResponse.json({ ok: true, ...counts }, { headers });
-      response.cookies.set(INTERNAL_BROWSER_COOKIE, token, { ...browserCookieOptions(req, ANALYTICS_EXCLUSION_MAX_AGE), httpOnly: true });
-      response.cookies.set(ANALYTICS_EXCLUSION_COOKIE, "", browserCookieOptions(req, 0));
+      response.cookies.set(INTERNAL_BROWSER_COOKIE, token, { ...internalBrowserCookieOptions(req, ANALYTICS_EXCLUSION_MAX_AGE), httpOnly: true });
+      response.cookies.set(ANALYTICS_EXCLUSION_COOKIE, "", internalBrowserCookieOptions(req, 0));
+      return guard.attach(response);
+    }
+    if (action.action === "sync") {
+      const { token, ...result } = await ensureAdminBrowserInternal(prisma, req, { respectRevocation: true });
+      const response = NextResponse.json({ ok: true, ...result }, { headers });
+      if (token) {
+        response.cookies.set(INTERNAL_BROWSER_COOKIE, token, { ...internalBrowserCookieOptions(req, ANALYTICS_EXCLUSION_MAX_AGE), httpOnly: true });
+      }
       return guard.attach(response);
     }
     if (action.action === "history") {
@@ -54,7 +58,7 @@ export async function POST(req: Request) {
     await revokeInternalBrowser(prisma, req, action.visitorId);
     const response = NextResponse.json({ ok: true, current }, { headers });
     if (current) {
-      const options = browserCookieOptions(req, 0);
+      const options = internalBrowserCookieOptions(req, 0);
       response.cookies.set(INTERNAL_BROWSER_COOKIE, "", { ...options, httpOnly: true });
       response.cookies.set(ANALYTICS_EXCLUSION_COOKIE, "", options);
     }

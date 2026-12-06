@@ -3,7 +3,6 @@
 import { convertStorefrontCents, formatMoney, formatStorefrontPrice, storefrontCurrency } from "@/lib/money";
 import { SHIPPING_RULES } from "@/lib/shippingConfig";
 import {
-  formatFromPerLiterHint,
   formatPricePerLiter,
   formatSavingsLabel,
   formatUpToDiscountBadge,
@@ -826,9 +825,6 @@ export default function ProductDetailsClient({
           : singleDiscount
             ? `-${singleDiscount.discountPct}%`
             : null,
-        perLiterHint: volumeOffer?.bestPerLiterCents
-          ? formatFromPerLiterHint(volumeOffer.bestPerLiterCents, locale)
-          : null,
         compareAtPriceCents: singleDiscount?.compareAtPriceCents,
         imageSrc: cheapestVariant?.imageSrc ?? p.imageSrc ?? "",
         imageAlt: cheapestVariant?.imageAlt ?? p.imageAlt ?? "",

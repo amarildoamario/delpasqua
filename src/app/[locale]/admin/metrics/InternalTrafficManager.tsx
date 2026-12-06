@@ -59,6 +59,9 @@ export default function InternalTrafficManager() {
     <details className="rounded-xl border border-neutral-200 bg-white p-3">
       <summary className="cursor-pointer text-sm font-semibold">Gestisci traffico interno</summary>
       <div className="mt-3 space-y-3">
+        <p className="text-xs text-neutral-600">
+          Ogni browser con accesso al gestionale viene escluso automaticamente dai conteggi commerciali (visite, carrelli, grafici e checkout). Qui puoi assegnare un nome leggibile al browser, revocare l&apos;esclusione o riclassificare uno storico tramite ID.
+        </p>
         <form className="flex flex-wrap items-end gap-2" onSubmit={(event) => submit(event, "register")}>
           <label className="grid gap-1 text-xs font-medium">
             Nome del browser

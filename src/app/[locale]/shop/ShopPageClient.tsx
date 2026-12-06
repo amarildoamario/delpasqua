@@ -12,11 +12,8 @@ import { translateVariantLabel, translateVariantTitle, getCleanSize } from "@/li
 import { formatStorefrontPrice } from "@/lib/money";
 import { SHIPPING_RULES } from "@/lib/shippingConfig";
 import {
-  formatFromPerLiterHint,
-  formatPricePerLiter,
   formatUpToDiscountBadge,
   getVariantDiscountInfo,
-  getVariantPricePerLiterCents,
   summarizeProductVolumeOffer,
 } from "@/lib/variantPricing";
 
@@ -224,19 +221,11 @@ export default function ShopPageClient({
       const singleDiscount = !hasMultiple
         ? getVariantDiscountInfo(cheapestVariant.priceCents, cheapestVariant.compareAtPriceCents)
         : null;
-      const singlePerLiter = !hasMultiple
-        ? getVariantPricePerLiterCents(cheapestVariant.priceCents, cheapestVariant.id, cheapestVariant.label)
-        : null;
 
       const discountBadge = volumeOffer
         ? formatUpToDiscountBadge(volumeOffer.maxDiscountPct, locale)
         : singleDiscount
           ? `-${singleDiscount.discountPct}%`
-          : null;
-      const perLiterHint = volumeOffer?.bestPerLiterCents
-        ? formatFromPerLiterHint(volumeOffer.bestPerLiterCents, locale)
-        : singleDiscount && singlePerLiter
-          ? formatPricePerLiter(singlePerLiter, locale)
           : null;
 
       return {
@@ -248,7 +237,6 @@ export default function ShopPageClient({
         badge,
         merchBadge,
         discountBadge,
-        perLiterHint,
         compareAtPriceCents: singleDiscount?.compareAtPriceCents,
         imageSrc: cheapestVariant.imageSrc ?? p.imageSrc ?? "",
         imageAlt: cheapestVariant.imageAlt ?? p.imageAlt ?? "",

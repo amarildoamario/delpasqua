@@ -3,6 +3,7 @@ import { prisma, databaseReadOnly } from "@/lib/server/prisma";
 import { databasePolicy } from "@/lib/server/databaseSafety.mjs";
 import { requireAdminPage } from "@/lib/server/adminAuth";
 import AdminSidebar from "./_components/AdminSidebar";
+import AdminInternalSync from "./_components/AdminInternalSync";
 import "./_components/CartFunnelDiagram.css";
 
 export const dynamic = "force-dynamic";
@@ -64,6 +65,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
   return (
     // Absolute positioning on desktop keeps admin dialogs in the navbar's stacking context.
     <div className="admin-panel fixed inset-x-0 bottom-0 top-[var(--main-navbar-offset,98px)] flex min-w-0 flex-col overflow-clip bg-neutral-50 md:top-[var(--main-navbar-offset,118px)] lg:flex-row lg:pointer-fine:absolute">
+      {!databaseReadOnly ? <AdminInternalSync /> : null}
       {/* Modern Executive Sidebar (Desktop aside + Mobile topbar & drawer) */}
       <AdminSidebar
         counts={{

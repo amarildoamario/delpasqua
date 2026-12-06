@@ -299,11 +299,6 @@ export default function MobileListCard({
               </span>
               <span className="text-[9px] text-neutral-400">{locale === "it" ? "IVA incl." : "VAT incl."}</span>
             </div>
-            {product.perLiterHint && (
-              <span className="mt-0.5 inline-flex w-fit items-center rounded-[3px] bg-[#FDF2EF] px-1.5 py-0.5 text-[10px] font-bold text-[#8F2D20] leading-tight">
-                {product.perLiterHint}
-              </span>
-            )}
           </div>
 
           {/* Azioni: Cuore + Bottone Aggiungi */}

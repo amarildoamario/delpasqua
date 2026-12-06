@@ -28,7 +28,6 @@ export type ProductCardProduct = {
   badge?: string
   merchBadge?: string | null
   discountBadge?: string | null
-  perLiterHint?: string | null
   compareAtPriceCents?: number
   secondaryBadge?: string
   imageSrc: string
@@ -440,11 +439,6 @@ export default function ProductCard({
                   {text.vat}
                 </span>
               </div>
-              {product.perLiterHint && (
-                <span className="mt-0.5 inline-flex w-fit items-center rounded-[3px] bg-[#FDF2EF] px-1.5 py-0.5 text-[10px] font-bold tracking-tight text-[#8F2D20]">
-                  {product.perLiterHint}
-                </span>
-              )}
             </div>
 
             {/* Aggiungi al Carrello */}
