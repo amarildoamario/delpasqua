@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { PrismaClient } from "@/generated/prisma";
-import { ensureAdminBrowserInternal, excludeBrowserHistory, exclusionRequestAllowed, exclusionVisitor } from "./analyticsExclusion";
+import { ensureAdminBrowserInternal, excludeAdminLoginVisitors, excludeBrowserHistory, excludeVisitorAndHistory, exclusionRequestAllowed, exclusionVisitor } from "./analyticsExclusion";
 import { hasAnalyticsExclusion } from "../analytics/exclusion";
 import { isAdminPath } from "../analytics/events";
 import { isSitePage } from "../analytics/acquisition";
@@ -150,4 +150,33 @@ test("ensureAdminBrowserInternal marks browser, preserves custom labels, reclass
   assert.equal(freshLogin.events, 5);
   assert.equal(created.length, 1);
   assert.deepEqual((created[0] as { data: unknown }).data, { label: "Account admin · Mobile" });
+});
+
+test("excludeAdminLoginVisitors and excludeVisitorAndHistory reclassify commercial visitors cleanly", async () => {
+  const createdMarkers: string[] = [];
+  const db = {
+    analyticsEvent: {
+      findMany: async () => [{ visitorId: "admin-iphone-1" }, { visitorId: "admin-desktop-2" }],
+    },
+    $transaction: async (run: (tx: unknown) => Promise<unknown>) => run({
+      analyticsEvent: {
+        findUnique: async () => null,
+        create: async (args: { data: { visitorId: string } }) => {
+          createdMarkers.push(args.data.visitorId);
+          return args.data;
+        },
+        updateMany: async () => ({ count: 10 }),
+        findMany: async () => [],
+      },
+      orderEvent: { findMany: async () => [] },
+    }),
+  } as unknown as Pick<PrismaClient, "$transaction" | "analyticsEvent">;
+
+  const batchResult = await excludeAdminLoginVisitors(db, req());
+  assert.deepEqual(batchResult, { browsers: 2, events: 20, checkouts: 0 });
+  assert.deepEqual(createdMarkers, ["admin-iphone-1", "admin-desktop-2"]);
+
+  const singleResult = await excludeVisitorAndHistory(db, req(), "single-visitor-3", "Escluso");
+  assert.deepEqual(singleResult, { events: 10, checkouts: 0 });
+  assert.equal(createdMarkers.includes("single-visitor-3"), true);
 });

@@ -2,7 +2,16 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { ANALYTICS_EXCLUSION_COOKIE, ANALYTICS_EXCLUSION_MAX_AGE, validAnalyticsId } from "@/lib/analytics/exclusion";
 import { requireAdminApi } from "@/lib/server/adminAuth";
-import { classifyInternalHistory, ensureAdminBrowserInternal, listInternalBrowsers, registerInternalBrowser, revokeInternalBrowser } from "@/lib/server/analyticsExclusion";
+import {
+  classifyInternalHistory,
+  ensureAdminBrowserInternal,
+  excludeAdminLoginVisitors,
+  excludeVisitorAndHistory,
+  listCommercialActivityCandidates,
+  listInternalBrowsers,
+  registerInternalBrowser,
+  revokeInternalBrowser,
+} from "@/lib/server/analyticsExclusion";
 import { enforceBodyLimit } from "@/lib/server/bodyLimit";
 import { INTERNAL_BROWSER_COOKIE, internalBrowserCookieOptions, internalBrowserVisitor } from "@/lib/server/internalTrafficCookie";
 import { prisma } from "@/lib/server/prisma";
@@ -11,19 +20,24 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const headers = { "Cache-Control": "no-store" };
-const identity = z.string().refine(validAnalyticsId);
+const identity = z.string().trim().refine(validAnalyticsId);
 const actionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("register"), label: z.string().trim().min(1).max(60) }),
   z.object({ action: z.literal("sync") }),
   z.object({ action: z.literal("revoke"), visitorId: identity }),
+  z.object({ action: z.literal("exclude_visitor"), visitorId: identity, label: z.string().trim().min(1).max(60).optional() }),
+  z.object({ action: z.literal("exclude_admin_logins") }),
   z.object({ action: z.literal("history"), key: z.enum(["visitorId", "sessionId", "cartId"]), id: identity }),
 ]);
 
 export async function GET(req: Request) {
   const guard = await requireAdminApi(req, { csrf: false });
   if (!guard.ok) return guard.response;
-  const browsers = await listInternalBrowsers(prisma, req);
-  return guard.attach(NextResponse.json({ browsers }, { headers }));
+  const [browsers, candidates] = await Promise.all([
+    listInternalBrowsers(prisma, req),
+    listCommercialActivityCandidates(prisma, req),
+  ]);
+  return guard.attach(NextResponse.json({ browsers, candidates }, { headers }));
 }
 
 export async function POST(req: Request) {
@@ -48,6 +62,14 @@ export async function POST(req: Request) {
         response.cookies.set(INTERNAL_BROWSER_COOKIE, token, { ...internalBrowserCookieOptions(req, ANALYTICS_EXCLUSION_MAX_AGE), httpOnly: true });
       }
       return guard.attach(response);
+    }
+    if (action.action === "exclude_visitor") {
+      const result = await excludeVisitorAndHistory(prisma, req, action.visitorId, action.label);
+      return guard.attach(NextResponse.json({ ok: true, ...result }, { headers }));
+    }
+    if (action.action === "exclude_admin_logins") {
+      const result = await excludeAdminLoginVisitors(prisma, req);
+      return guard.attach(NextResponse.json({ ok: true, ...result }, { headers }));
     }
     if (action.action === "history") {
       const result = await classifyInternalHistory(prisma, req, { [action.key]: action.id });

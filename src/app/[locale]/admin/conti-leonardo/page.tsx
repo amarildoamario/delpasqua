@@ -99,7 +99,7 @@ export default function ContiLeonardoPage() {
     setLoading(true);
     setLoadFailed(false);
     try {
-      const res = await adminFetch("/api/admin/conti-leonardo", { cache: "no-store" });
+      const res = await adminFetch("/api/admin/conti-leonardo/", { cache: "no-store" });
       const json = await res.json();
       if (!res.ok || !json.ok) throw new Error("Caricamento fallito");
       setMonthsData(json.monthsData || {});
@@ -123,7 +123,7 @@ export default function ContiLeonardoPage() {
     setSaving(true);
     setSaveFailed(false);
     try {
-      const response = await adminFetch("/api/admin/conti-leonardo", {
+      const response = await adminFetch("/api/admin/conti-leonardo/", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ overrides: updatedOverrides }),

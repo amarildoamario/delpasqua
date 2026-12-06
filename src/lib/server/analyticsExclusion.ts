@@ -148,3 +148,153 @@ export async function listInternalBrowsers(db: Pick<PrismaClient, "analyticsEven
     return { visitorId, createdAt, current: signedVisitor === visitorId, managed: label !== null, label: label ?? "Esclusione precedente" };
   });
 }
+
+const LOGIN_PATH_WHERE = [
+  { path: "/login" },
+  { path: "/login/" },
+  { path: { endsWith: "/login" } },
+  { path: { endsWith: "/login/" } },
+];
+
+export type CommercialActivityCandidate = {
+  visitorId: string;
+  device: string;
+  countries: string[];
+  lastSeen: string;
+  eventsCount: number;
+  addToCartCount: number;
+  checkoutCount: number;
+  products: string[];
+  visitedLogin: boolean;
+  hasPaidOrder: boolean;
+};
+
+export async function listCommercialActivityCandidates(
+  db: Pick<PrismaClient, "analyticsEvent">,
+  req: Request,
+  now = new Date(),
+): Promise<CommercialActivityCandidate[]> {
+  const env = analyticsEnvironment(req.url);
+  const since = new Date(now.getTime() - 30 * 86_400_000);
+
+  const [loginRows, recentCartRows] = await Promise.all([
+    db.analyticsEvent.findMany({
+      where: { env, isInternal: false, OR: LOGIN_PATH_WHERE },
+      select: { visitorId: true },
+      distinct: ["visitorId"],
+    }),
+    db.analyticsEvent.findMany({
+      where: {
+        env,
+        isInternal: false,
+        createdAt: { gte: since },
+        type: { in: ["add_to_cart", "begin_checkout", "checkout_click"] },
+      },
+      select: { visitorId: true },
+      distinct: ["visitorId"],
+    }),
+  ]);
+
+  const loginVisitors = new Set(loginRows.map((row) => row.visitorId).filter(Boolean));
+  const candidateIds = [...new Set([...loginVisitors, ...recentCartRows.map((row) => row.visitorId).filter(Boolean)])];
+  if (!candidateIds.length) return [];
+
+  const events = await db.analyticsEvent.findMany({
+    where: { env, isInternal: false, visitorId: { in: candidateIds } },
+    select: { createdAt: true, type: true, visitorId: true, device: true, productKey: true, data: true },
+    orderBy: { createdAt: "desc" },
+  });
+
+  const grouped = new Map<string, {
+    device: string;
+    countries: Set<string>;
+    lastSeen: Date;
+    eventsCount: number;
+    addToCartCount: number;
+    checkoutCount: number;
+    products: Set<string>;
+    hasPaidOrder: boolean;
+  }>();
+
+  for (const event of events) {
+    const entry = grouped.get(event.visitorId) ?? {
+      device: event.device || "unknown",
+      countries: new Set<string>(),
+      lastSeen: event.createdAt,
+      eventsCount: 0,
+      addToCartCount: 0,
+      checkoutCount: 0,
+      products: new Set<string>(),
+      hasPaidOrder: false,
+    };
+    entry.eventsCount++;
+    if (event.createdAt > entry.lastSeen) {
+      entry.lastSeen = event.createdAt;
+      if (event.device) entry.device = event.device;
+    }
+    if (event.type === "add_to_cart") {
+      entry.addToCartCount++;
+      if (event.productKey) entry.products.add(event.productKey);
+    }
+    if (event.type === "begin_checkout") entry.checkoutCount++;
+    if (event.type === "purchase") entry.hasPaidOrder = true;
+    const country = (event.data as { meta?: { countryCode?: string } } | null)?.meta?.countryCode;
+    if (country && country !== "ND") entry.countries.add(country);
+    grouped.set(event.visitorId, entry);
+  }
+
+  return [...grouped.entries()]
+    .map(([visitorId, info]) => ({
+      visitorId,
+      device: info.device,
+      countries: [...info.countries],
+      lastSeen: info.lastSeen.toISOString(),
+      eventsCount: info.eventsCount,
+      addToCartCount: info.addToCartCount,
+      checkoutCount: info.checkoutCount,
+      products: [...info.products],
+      visitedLogin: loginVisitors.has(visitorId),
+      hasPaidOrder: info.hasPaidOrder,
+    }))
+    .sort((a, b) => Number(b.visitedLogin) - Number(a.visitedLogin) || b.lastSeen.localeCompare(a.lastSeen))
+    .slice(0, 25);
+}
+
+export async function excludeVisitorAndHistory(
+  db: Pick<PrismaClient, "$transaction">,
+  req: Request,
+  visitorId: string,
+  label = "Escluso dallo storico",
+) {
+  const env = analyticsEnvironment(req.url);
+  return db.$transaction(async (tx) => {
+    await ensureBrowserMarker(tx, env, visitorId, label);
+    return classifyHistory(tx, env, { visitorId });
+  });
+}
+
+export async function excludeAdminLoginVisitors(
+  db: Pick<PrismaClient, "$transaction" | "analyticsEvent">,
+  req: Request,
+) {
+  const env = analyticsEnvironment(req.url);
+  const loginRows = await db.analyticsEvent.findMany({
+    where: { env, isInternal: false, OR: LOGIN_PATH_WHERE },
+    select: { visitorId: true },
+    distinct: ["visitorId"],
+  });
+  const visitorIds = loginRows.map((row) => row.visitorId).filter(Boolean);
+  if (!visitorIds.length) return { browsers: 0, events: 0, checkouts: 0 };
+
+  return db.$transaction(async (tx) => {
+    let events = 0;
+    let checkouts = 0;
+    for (const visitorId of visitorIds) {
+      await ensureBrowserMarker(tx, env, visitorId, "Account admin · Storico /login");
+      const counts = await classifyHistory(tx, env, { visitorId });
+      events += counts.events;
+      checkouts += counts.checkouts;
+    }
+    return { browsers: visitorIds.length, events, checkouts };
+  });
+}
