@@ -13,7 +13,6 @@ export type ContiLeonardoMonthData = {
 };
 
 export type ContiLeonardoOverrideData = {
-  manualGrossCents?: number;
   manualVatCents?: number;
   manualStripeFeeCents?: number;
   manualGlsCents?: number;
@@ -22,7 +21,6 @@ export type ContiLeonardoOverrideData = {
 };
 
 export type ContiLeonardoEditableField =
-  | "manualGrossCents"
   | "manualVatCents"
   | "manualStripeFeeCents"
   | "manualGlsCents";
@@ -34,13 +32,43 @@ export function parseEuroInputToCents(valueStr: string): number | undefined {
   return Number.isNaN(valueNum) ? undefined : Math.round(valueNum * 100);
 }
 
+/**
+ * Removes deprecated manualGrossCents entries and empty months so revenue
+ * and Quota Leonardo always track the real paid ledger automatically.
+ */
+export function sanitizeContiOverrides(
+  raw: Record<string, Record<string, unknown> | undefined> | null | undefined,
+): Record<string, ContiLeonardoOverrideData> {
+  if (!raw || typeof raw !== "object") return {};
+  const cleaned: Record<string, ContiLeonardoOverrideData> = {};
+  for (const [month, value] of Object.entries(raw)) {
+    if (!value || typeof value !== "object") continue;
+    const next: ContiLeonardoOverrideData = {};
+    if (typeof value.manualVatCents === "number" && Number.isFinite(value.manualVatCents)) {
+      next.manualVatCents = Math.round(value.manualVatCents);
+    }
+    if (typeof value.manualStripeFeeCents === "number" && Number.isFinite(value.manualStripeFeeCents)) {
+      next.manualStripeFeeCents = Math.round(value.manualStripeFeeCents);
+    }
+    if (typeof value.manualGlsCents === "number" && Number.isFinite(value.manualGlsCents)) {
+      next.manualGlsCents = Math.round(value.manualGlsCents);
+    }
+    if (typeof value.pdfGlsFileName === "string" && value.pdfGlsFileName.trim()) {
+      next.pdfGlsFileName = value.pdfGlsFileName.trim();
+    }
+    if (typeof value.pdfGlsTotalCents === "number" && Number.isFinite(value.pdfGlsTotalCents)) {
+      next.pdfGlsTotalCents = Math.round(value.pdfGlsTotalCents);
+    }
+    if (Object.keys(next).length > 0) {
+      cleaned[month] = next;
+    }
+  }
+  return cleaned;
+}
+
 export function computeMonthLeonardoShareCents(
   db: Pick<ContiLeonardoMonthData, "autoLeonardoShareCents" | "leonardoShareCents">,
-  override?: Pick<ContiLeonardoOverrideData, "manualGrossCents">,
 ) {
-  if (override?.manualGrossCents !== undefined) {
-    return Math.round(override.manualGrossCents * 0.1);
-  }
   return db.autoLeonardoShareCents ?? db.leonardoShareCents;
 }
 
@@ -66,18 +94,6 @@ export function clearManualOverrideField(
     updated[month] = nextMonth;
   }
   return updated;
-}
-
-export function clearAllManualGrossOverrides(
-  overrides: Record<string, ContiLeonardoOverrideData>,
-): Record<string, ContiLeonardoOverrideData> {
-  let next = overrides;
-  for (const month of Object.keys(overrides)) {
-    if (overrides[month]?.manualGrossCents !== undefined) {
-      next = clearManualOverrideField(next, month, "manualGrossCents");
-    }
-  }
-  return next;
 }
 
 export function applyManualOverrideChange(args: {
@@ -119,17 +135,4 @@ export function applyManualOverrideChange(args: {
       [month]: nextMonth,
     },
   };
-}
-
-export function findOutdatedManualGrossMonths(
-  monthsData: Record<string, ContiLeonardoMonthData>,
-  overrides: Record<string, ContiLeonardoOverrideData>,
-) {
-  return Object.entries(overrides)
-    .flatMap(([month, ov]) => {
-      if (ov?.manualGrossCents === undefined) return [];
-      const autoGrossCents = monthsData[month]?.autoGrossCents ?? 0;
-      return [{ month, manualGrossCents: ov.manualGrossCents, autoGrossCents, differs: ov.manualGrossCents !== autoGrossCents }];
-    })
-    .sort((a, b) => b.month.localeCompare(a.month));
 }

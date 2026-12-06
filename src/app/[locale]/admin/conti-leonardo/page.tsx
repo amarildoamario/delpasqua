@@ -18,10 +18,8 @@ import {
 import { adminFetch } from "@/lib/client/adminFetch";
 import {
   applyManualOverrideChange,
-  clearAllManualGrossOverrides,
   clearManualOverrideField,
   computeMonthLeonardoShareCents,
-  findOutdatedManualGrossMonths,
   type ContiLeonardoEditableField as EditableField,
   type ContiLeonardoMonthData as MonthData,
   type ContiLeonardoOverrideData as OverrideData,
@@ -165,18 +163,6 @@ export default function ContiLeonardoPage() {
     void saveOverrides(updatedOverrides);
   };
 
-  const handleSyncAutomaticRevenue = () => {
-    const updatedOverrides = clearAllManualGrossOverrides(overrides);
-    if (updatedOverrides === overrides) return;
-    setOverrides(updatedOverrides);
-    void saveOverrides(updatedOverrides);
-  };
-
-  const manualGrossOverrides = useMemo(
-    () => findOutdatedManualGrossMonths(monthsData, overrides),
-    [monthsData, overrides]
-  );
-
   const allMonths = useMemo(() => {
     const monthsSet = new Set<string>([
       ...Object.keys(monthsData),
@@ -217,8 +203,8 @@ export default function ContiLeonardoPage() {
       };
 
       const ov = overrides[month] || {};
-      const actualGrossCents =
-        ov.manualGrossCents !== undefined ? ov.manualGrossCents : db.autoGrossCents;
+      // Fatturato e Quota Leonardo si aggiornano sempre automaticamente dagli incassi reali.
+      const actualGrossCents = db.autoGrossCents;
       const actualShippingCents =
         ov.manualGlsCents !== undefined ? ov.manualGlsCents : db.autoShippingCents;
       const actualVatCents =
@@ -236,7 +222,6 @@ export default function ContiLeonardoPage() {
         autoTastingVatCents: db.autoTastingVatCents,
         autoGrossCents: db.autoGrossCents,
         actualGrossCents,
-        isGrossOverridden: ov.manualGrossCents !== undefined,
         autoShippingCents: db.autoShippingCents,
         actualShippingCents,
         isShippingOverridden: ov.manualGlsCents !== undefined,
@@ -246,7 +231,7 @@ export default function ContiLeonardoPage() {
         autoStripeCents: db.autoStripeFeeCents,
         actualStripeCents,
         isStripeOverridden: ov.manualStripeFeeCents !== undefined,
-        leonardoShareCents: computeMonthLeonardoShareCents(db, ov),
+        leonardoShareCents: computeMonthLeonardoShareCents(db),
         pdfGlsFileName: ov.pdfGlsFileName,
       };
     });
@@ -501,36 +486,6 @@ export default function ContiLeonardoPage() {
         <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
           Salvataggio delle rettifiche fallito. <button type="button" onClick={() => saveOverrides(overrides)} className="underline">Riprova</button>
         </p>
-      )}
-      {!loading && !loadFailed && manualGrossOverrides.length > 0 && (
-        <div
-          role="status"
-          className="flex flex-col gap-3 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-3.5 text-sm text-amber-950 sm:flex-row sm:items-center sm:justify-between"
-        >
-          <div className="space-y-1">
-            <div className="font-bold">
-              Fatturato bloccato da una modifica manuale su {manualGrossOverrides.length === 1 ? "un mese" : `${manualGrossOverrides.length} mesi`}
-            </div>
-            <p className="text-xs leading-relaxed text-amber-900">
-              {manualGrossOverrides
-                .map(
-                  (item) =>
-                    `${item.month}: manuale ${euro(item.manualGrossCents)} vs automatico ${euro(item.autoGrossCents)}`
-                )
-                .join(" · ")}
-              . Rimuovendo il blocco manuale, il fatturato e la quota Leonardo si aggiornano automaticamente da ordini, preventivi, voucher e degustazioni (le spese GLS restano salvate).
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={handleSyncAutomaticRevenue}
-            disabled={saving}
-            className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl bg-neutral-900 px-3.5 py-2 text-xs font-extrabold text-white transition-colors hover:bg-neutral-800 disabled:opacity-50"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Sincronizza fatturato automatico</span>
-          </button>
-        </div>
       )}
       {!loading && !loadFailed && (
         <p className="text-xs text-neutral-600">
@@ -882,42 +837,16 @@ export default function ContiLeonardoPage() {
                   <div className="block space-y-1">
                     <span className="flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wide text-neutral-700">
                       <span>Fatturato</span>
-                      {detail.isGrossOverridden ? (
-                        <button
-                          type="button"
-                          onClick={() => handleResetField(detail.month, "manualGrossCents")}
-                          className="inline-flex items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-950 hover:bg-amber-300"
-                          title="Ripristina fatturato automatico"
-                        >
-                          <RotateCcw className="h-2.5 w-2.5" />
-                          <span>Auto</span>
-                        </button>
-                      ) : null}
+                      <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-bold text-emerald-800">
+                        Auto
+                      </span>
                     </span>
-                    <span className="block text-[10px] font-semibold text-neutral-500 tabular-nums">
-                      Auto {euro(detail.autoGrossCents)}
+                    <span className="block text-[10px] font-semibold text-neutral-500">
+                      Da ordini e voucher
                     </span>
-                    <input
-                      key={`${detail.month}-mobile-gross-${detail.actualGrossCents}-${detail.isGrossOverridden}`}
-                      type="text"
-                      inputMode="decimal"
-                      aria-label={`Fatturato ${detail.month}`}
-                      defaultValue={centsToInputValue(detail.actualGrossCents)}
-                      onBlur={(event) =>
-                        handleOverrideChange(
-                          detail.month,
-                          "manualGrossCents",
-                          event.target.value,
-                          detail.actualGrossCents,
-                          detail.autoGrossCents
-                        )
-                      }
-                      className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-2 text-right text-base font-black tabular-nums text-black transition-colors focus:border-black focus:outline-none ${
-                        detail.isGrossOverridden
-                          ? "border-amber-500 bg-amber-50 text-amber-950"
-                          : ""
-                      }`}
-                    />
+                    <div className="w-full rounded-xl border border-neutral-200 bg-neutral-100/80 px-2.5 py-2 text-right text-base font-black tabular-nums text-neutral-950">
+                      {euro(detail.actualGrossCents)}
+                    </div>
                   </div>
 
                   <div className="block space-y-1">
@@ -1105,45 +1034,13 @@ export default function ContiLeonardoPage() {
                     </td>
 
                     <td className="px-4 py-3.5 text-right align-middle">
-                      <div className="inline-flex w-36 flex-col items-end gap-1">
-                        <div className="flex w-full items-center justify-end gap-1.5 text-[10px] font-semibold text-neutral-500 tabular-nums">
-                          {detail.isGrossOverridden ? (
-                            <button
-                              type="button"
-                              onClick={() => handleResetField(detail.month, "manualGrossCents")}
-                              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-200/80 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-amber-950 hover:bg-amber-300"
-                              title="Ripristina fatturato automatico"
-                            >
-                              <RotateCcw className="h-2.5 w-2.5" />
-                              <span>Auto</span>
-                            </button>
-                          ) : null}
-                          <span>Auto {euro(detail.autoGrossCents)}</span>
-                        </div>
-                        <input
-                          key={`${detail.month}-gross-${detail.actualGrossCents}-${detail.isGrossOverridden}`}
-                          type="text"
-                          defaultValue={centsToInputValue(detail.actualGrossCents)}
-                          onBlur={(event) =>
-                            handleOverrideChange(
-                              detail.month,
-                              "manualGrossCents",
-                              event.target.value,
-                              detail.actualGrossCents,
-                              detail.autoGrossCents
-                            )
-                          }
-                          className={`w-full rounded-xl border border-neutral-300 bg-white px-2.5 py-1.5 text-right text-xs font-extrabold tabular-nums text-neutral-950 transition-colors focus:border-neutral-950 focus:outline-none ${
-                            detail.isGrossOverridden
-                              ? "border-amber-500 bg-amber-50 text-amber-950"
-                              : ""
-                          }`}
-                          title={
-                            detail.isGrossOverridden
-                              ? "Valore manuale inserito"
-                              : "Valore automatico"
-                          }
-                        />
+                      <div className="inline-flex flex-col items-end gap-0.5 tabular-nums">
+                        <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide text-emerald-800">
+                          Automatico
+                        </span>
+                        <span className="text-sm font-black text-neutral-950">
+                          {euro(detail.actualGrossCents)}
+                        </span>
                       </div>
                     </td>
 
@@ -1316,10 +1213,9 @@ export default function ContiLeonardoPage() {
             Logica Contabile
           </h4>
           <p className="text-xs leading-relaxed text-neutral-600">
-            Gli incassi delle degustazioni e dei voucher rientrano nel mese del pagamento.
-            L&apos;IVA è inclusa nel prezzo. Usiamo le commissioni effettive da Stripe quando disponibili
-            e le stimiamo quando mancano. I valori manuali sostituiscono i rispettivi aggregati.
-            La quota Leonardo si calcola sempre sul lordo pagato dei singoli checkout.
+            Il fatturato e la quota Leonardo (10%) si aggiornano sempre automaticamente dagli incassi reali di shop, preventivi, voucher e degustazioni nel mese del pagamento.
+            L&apos;IVA è inclusa nel prezzo; le commissioni Stripe usano i dati effettivi quando disponibili e una stima quando mancano.
+            Spedizioni (GLS), IVA e Stripe possono essere rettificati manualmente se necessario.
           </p>
         </div>
       </div>

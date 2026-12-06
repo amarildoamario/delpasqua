@@ -124,35 +124,33 @@ export function computeDashboardFinance(args: {
   for (const [monthKey, rDb] of Object.entries(rangeDbTotals)) {
     automaticGrossCents += rDb.gross;
     paidTransactions += rDb.payments;
+    // Fatturato and Quota Leonardo always track the real paid ledger automatically;
+    // manual overrides only apply to operational costs (GLS shipping, VAT, Stripe fees).
+    revenueCents += rDb.gross;
+    leonardoCents += rDb.leonardo;
+
     const ov = overrides[monthKey] ?? {};
     const mDb = monthsDbTotals[monthKey];
-    const hasOverrides =
-      ov.manualGrossCents !== undefined ||
+    const hasCostOverrides =
       ov.manualGlsCents !== undefined ||
       ov.manualVatCents !== undefined ||
       ov.manualStripeFeeCents !== undefined;
 
-    if (!hasOverrides) {
-      revenueCents += rDb.gross;
+    if (!hasCostOverrides) {
       shippingCents += rDb.shipping;
       vatCents += rDb.vat;
       stripeCents += rDb.stripe;
-      leonardoCents += rDb.leonardo;
       continue;
     }
 
     const monthRatio = mDb && mDb.gross > 0 ? rDb.gross / mDb.gross : 0;
-    const actualMonthGross = ov.manualGrossCents !== undefined ? ov.manualGrossCents : mDb.gross;
     const actualMonthShipping = ov.manualGlsCents !== undefined ? ov.manualGlsCents : mDb.shipping;
     const actualMonthVat = ov.manualVatCents !== undefined ? ov.manualVatCents : mDb.vat;
     const actualMonthStripe = ov.manualStripeFeeCents !== undefined ? ov.manualStripeFeeCents : mDb.stripe;
-    const actualMonthLeonardo = Math.round(actualMonthGross * 0.1);
 
-    revenueCents += Math.round(actualMonthGross * monthRatio);
     shippingCents += Math.round(actualMonthShipping * monthRatio);
     vatCents += Math.round(actualMonthVat * monthRatio);
     stripeCents += Math.round(actualMonthStripe * monthRatio);
-    leonardoCents += Math.round(actualMonthLeonardo * monthRatio);
   }
 
   const netCents = revenueCents - stripeCents - vatCents - shippingCents - leonardoCents;

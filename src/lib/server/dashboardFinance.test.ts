@@ -78,7 +78,7 @@ test("computeDashboardFinance prorates monthly override accurately for partial-m
   assert.equal(result.revenueCents, 30000);
 });
 
-test("financial ledger includes a cross-period shop payment and preserves the monthly manual override", async () => {
+test("financial ledger includes a cross-period shop payment and always tracks automatic revenue", async () => {
   const period = { start: new Date("2026-11-07T23:00Z"), endExclusive: new Date("2026-11-28T23:00Z") };
   const quote = {
     ...sampleOrder, id: "quote-order", quoteId: "quote", status: "CONSEGNATO", isTest: false,
@@ -100,6 +100,7 @@ test("financial ledger includes a cross-period shop payment and preserves the mo
       { ...sampleVoucher, checkout: { stripeSessionId: "cs_live_voucher" } },
     ] },
   } as unknown as Parameters<typeof readFinanceLedger>[0];
+  // Legacy manualGrossCents in stored settings must never freeze revenue or Quota Leonardo.
   const overrides = { "2026-11": { manualGrossCents: 37000, manualGlsCents: 0 } };
   const summarize = async () => summarizeFinanceLedger(await readFinanceLedger(db, period), period, overrides, 4);
   const result = await summarize();
@@ -112,12 +113,13 @@ test("financial ledger includes a cross-period shop payment and preserves the mo
   assert.equal(result.economics.fiscalBreakdown.stripeFeeCents, null);
   assert.equal(result.economics.fiscalBreakdown.refundCoverage, "orders_only");
   assert.equal(result.management.automaticGrossCents, 43490);
-  assert.equal(result.management.revenueCents, 32195);
-  assert.equal(result.managementAovCents, 10732);
+  assert.equal(result.management.revenueCents, 43490);
+  assert.equal(result.management.leonardoCents, 4349);
+  assert.equal(result.management.shippingCents, 0);
+  assert.equal(result.managementAovCents, 14497);
   const fullMonth = { start: new Date("2026-10-31T23:00Z"), endExclusive: new Date("2026-11-30T23:00Z") };
   const whole = summarizeFinanceLedger(await readFinanceLedger(db, fullMonth), fullMonth, overrides, 4);
-  assert.equal(whole.management.revenueCents, 37000);
+  assert.equal(whole.management.revenueCents, 49980);
   assert.deepEqual(result.revenueByCountry.map(({ country, revenueCents }) => [country, revenueCents]), [["IT", 36490], ["ND", 7000]]);
   assert.equal(result.daily.at(-1)?.revenueCents, 6490);
-  assert.equal(overrides["2026-11"].manualGrossCents, 37000);
 });

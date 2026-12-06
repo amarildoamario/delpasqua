@@ -8,6 +8,7 @@ import { readFinanceLedger } from "@/lib/server/financeLedger";
 import { computeDashboardFinance } from "@/lib/server/dashboardFinance";
 import { metricsMonthKey } from "@/lib/server/salesMetrics";
 import { TASTING_VAT_PERCENT } from "@/lib/server/tastingVat";
+import { sanitizeContiOverrides } from "@/lib/contiLeonardo";
 import { NextResponse } from "next/server";
 
 export async function GET(req: Request) {
@@ -21,7 +22,8 @@ export async function GET(req: Request) {
       readFinanceLedger(prisma),
     ]);
     const vatRate = settings.vatRatePercent;
-    const overrides = overridesRow ? JSON.parse(overridesRow.value) : {};
+    const rawOverrides = overridesRow ? JSON.parse(overridesRow.value) : {};
+    const overrides = sanitizeContiOverrides(rawOverrides);
     const { monthsDbTotals } = computeDashboardFinance({
       ...ledger,
       // The Accounts page displays the complete automatic ledger by month.
@@ -50,9 +52,7 @@ export async function GET(req: Request) {
         autoTastingGrossCents: row?.tastingGross ?? 0,
         autoTastingVatCents: row?.tastingVat ?? 0,
         autoLeonardoShareCents: row?.leonardo ?? 0,
-        leonardoShareCents: overrides[month]?.manualGrossCents !== undefined
-          ? Math.round(overrides[month].manualGrossCents * 0.1)
-          : row?.leonardo ?? 0,
+        leonardoShareCents: row?.leonardo ?? 0,
         recordedOrderRefundCents: refundsByMonth.get(month) ?? 0,
       }];
     }));
@@ -87,12 +87,12 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Invalid payload" }, { status: 400 });
     }
 
-    const { overrides } = json;
+    const sanitized = sanitizeContiOverrides(json.overrides);
 
     await prisma.setting.upsert({
       where: { key: "leonardo_conti_data" },
-      update: { value: JSON.stringify(overrides) },
-      create: { key: "leonardo_conti_data", value: JSON.stringify(overrides) },
+      update: { value: JSON.stringify(sanitized) },
+      create: { key: "leonardo_conti_data", value: JSON.stringify(sanitized) },
     });
 
     return guard.attach(NextResponse.json({ ok: true }));
