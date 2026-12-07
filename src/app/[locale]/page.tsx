@@ -95,6 +95,12 @@ async function Home({ params }: { params: Promise<{ locale: string }> }) {
         "name": companyInfo.brandName,
         "description": homeDescription,
         "image": `${SITE_URL}/products/EVO-500ml-transparent.png`,
+        "logo": {
+          "@type": "ImageObject",
+          "url": `${SITE_URL}/icon-512x512.png`,
+          "width": 512,
+          "height": 512,
+        },
         "@id": `${homeUrl}#store`,
         "url": homeUrl,
         "telephone": companyInfo.phone,
