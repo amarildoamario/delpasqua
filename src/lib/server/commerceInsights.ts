@@ -8,6 +8,7 @@ import { CHECKOUT_AUDIENCE_TYPES, checkoutMatchesScope } from "./checkoutAudienc
 import { computeFunnelsAndSeries, toRomeDateISO, type V6OrderInput } from "./metricsAnalyticsV6";
 import { summarizeBlogCards } from "./blogCardMetrics";
 import { summarizeLargeCanPricing } from "./largeCanPricingMetrics";
+import { summarizeCampaignMetrics } from "./campaignMetrics";
 import { readVoucherCheckouts } from "./voucherMetrics";
 import { readTastingStripeCheckouts } from "./tastingStripeCheckouts";
 
@@ -248,6 +249,7 @@ export function summarizeCommerceInsights(orders: InsightOrder[], events: Insigh
     sessionFunnel: v6.sessionFunnel,
     blogProductCards: summarizeBlogCards(events, v6.blogCohort, start, endExclusive, now),
     largeCanPricing: summarizeLargeCanPricing(events, uniqueOrders, start, endExclusive, now),
+    campaigns: summarizeCampaignMetrics({ orders: uniqueOrders, events, history, start, endExclusive, includeInternal, traffic }),
     cartFunnel: v6.cartFunnel,
     cartBalance: summarizeCartBalances(events),
     checkoutCohort: v6.checkoutCohort,

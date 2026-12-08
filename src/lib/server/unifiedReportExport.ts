@@ -1105,6 +1105,8 @@ export async function buildUnifiedAdminReport(options: {
         "Confronto Prima vs Dopo per le latte 3 L e 5 L: sessioni che selezionano la variante, sessioni che aggiungono al carrello, quota sul totale latte aggiunte, unità/litri/incasso pagati e sconto formato concesso.",
       "insights.largeCanPricing.variantsAfter":
         "Dettaglio per singola variante scontata (3 L e 5 L) nel periodo Dopo.",
+      "insights.campaigns":
+        "Rendimento delle campagne ADS e dei link UTM nel periodo selezionato: sessioni, schede prodotto, aggiunte al carrello, checkout, ordini pagati diretti e differiti post-clic (finestra 30 giorni dal clic al pagamento), fatturato lordo e netto, creatività (utm_content) e pagine di atterraggio.",
       "meta.quality.includeInternal":
         "Alias di compatibilità. quality.traffic indica l’ambito commerciale, interno o complessivo in produzione.",
       "kpis.uniqueVisitors":

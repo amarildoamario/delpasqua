@@ -2,6 +2,7 @@ import InfoTooltip from "./InfoTooltip";
 import ActivityHistogram from "./ActivityHistogram";
 import BlogCardMetrics from "./BlogCardMetrics";
 import LargeCanPricingMetrics from "./LargeCanPricingMetrics";
+import CampaignMetricsSection from "./CampaignMetricsSection";
 import Kpi, { KPI_VALUE_CLASS } from "./Kpi";
 import Link from "next/link";
 import type { readCommerceInsights } from "@/lib/server/commerceInsights";
@@ -231,6 +232,7 @@ export default function CommerceInsights({ insights, customers, activity, activi
         <p className="mt-1 text-[10px] text-neutral-500 leading-tight">Copertura: {decision.samples}/{decision.paidOrders} ordini</p>
       </section>
     </div>
+    <CampaignMetricsSection report={insights.campaigns} />
     <div className="min-w-0 space-y-3" aria-labelledby="commerce-funnels">
       <h2 id="commerce-funnels" className="border-b border-neutral-200 pb-1.5 text-sm font-extrabold text-neutral-900 sm:text-base">Funnel di conversione</h2>
       {sessionFunnel ? (

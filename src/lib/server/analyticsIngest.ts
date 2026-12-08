@@ -7,6 +7,7 @@ import { acquisitionSource } from "@/lib/analytics/acquisition";
 import { analyticsCookieValue, hasAnalyticsExclusion } from "@/lib/analytics/exclusion";
 import { blogProductClickData } from "@/lib/analytics/blogProductClick";
 import { isCartSelectionMethod, parseCartSnapshot } from "@/lib/analytics/cartSnapshot";
+import { campaignAcquisitionHint, sanitizeCampaignAttribution } from "@/lib/analytics/campaign";
 import { ACTIVE_EXCLUSION, adminSessionTokenHash, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
 
 type IncomingEvent = z.infer<typeof AnalyticsEventSchema>;
@@ -65,7 +66,14 @@ export function prepareAnalyticsEvents(events: IncomingEvent[], req: Request, no
       if (!event.cartId || !lines) continue;
       data.lines = lines;
     }
-    data.meta = { source: "web", trafficType: isInternal ? "internal" : "real", env, isInternal, device, countryCode, acquisition: acquisitionSource(ua, event.referrer) };
+    const campaign = sanitizeCampaignAttribution(source.campaign);
+    if (campaign) {
+      data.campaign = campaign;
+    }
+    const baseAcquisition = acquisitionSource(ua, event.referrer);
+    const campaignHint = baseAcquisition.source === "direct" ? campaignAcquisitionHint(campaign) : null;
+    const acquisition = campaignHint ? ({ source: campaignHint, evidence: "campaign" } as const) : baseAcquisition;
+    data.meta = { source: "web", trafficType: isInternal ? "internal" : "real", env, isInternal, device, countryCode, acquisition };
     const id = event.type === "purchase" ? `ana-purchase-${event.orderId ?? "missing"}` :
       event.type === "checkout_canceled" && event.orderId ? `ana-cancel-${event.orderId}` :
       event.type === "page_leave" && event.pageId ? `ana-leave-${event.visitorId}-${event.pageId}` :

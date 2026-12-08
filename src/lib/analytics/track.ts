@@ -6,9 +6,12 @@ import { AnalyticsQueue, ANALYTICS_BATCH_SIZE, ANALYTICS_FLUSH_MS } from "./queu
 import { browserAnalyticsExcluded } from "./exclusion";
 import { blogProductClickData } from "./blogProductClick";
 import { isCartSelectionMethod, parseCartSnapshot } from "./cartSnapshot";
+import { parseCampaignFromSearch, sanitizeCampaignAttribution, type CampaignAttribution } from "./campaign";
+import { trackAdAddToCart, trackAdBeginCheckout } from "./adConversions";
 
 type Track = Partial<Omit<AnalyticsEvent, "type" | "visitorId" | "sessionId">> & { type: string };
 const STORAGE_KEY = "analytics_queue_v2";
+const CAMPAIGN_STORAGE_KEY = "analytics_campaign_v1";
 let queue: AnalyticsQueue | undefined;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let inFlight = false;
@@ -125,6 +128,20 @@ export function track(event: Track) {
     if (saved?.sessionId === ids.sessionId && (typeof saved.referrer === "string" || saved.referrer === null)) referrer = saved.referrer;
     else sessionStorage.setItem("analytics_entry_v1", JSON.stringify({ sessionId: ids.sessionId, referrer }));
   } catch { /* Attribution still works for the current document. */ }
+  let campaign: CampaignAttribution | null = parseCampaignFromSearch(location.search, location.pathname);
+  try {
+    if (campaign) {
+      sessionStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify({ sessionId: ids.sessionId, campaign }));
+    } else {
+      const savedCampaign = JSON.parse(sessionStorage.getItem(CAMPAIGN_STORAGE_KEY) ?? "null");
+      if (savedCampaign?.sessionId === ids.sessionId) {
+        campaign = sanitizeCampaignAttribution(savedCampaign.campaign);
+      }
+    }
+  } catch { /* Attribution still works on the landing page. */ }
+  if (campaign) {
+    metricsData.campaign = campaign;
+  }
   let cartId = event.cartId;
   try { cartId ||= getOrCreateCartId(); } catch { /* Storage can be disabled. */ }
   const item: AnalyticsEvent = {
@@ -139,6 +156,19 @@ export function track(event: Track) {
   pending.add(item);
   // The existing report distinguishes checkout clicks from carts starting checkout.
   if (event.type === "begin_checkout") pending.add({ ...item, type: "checkout_click", eventId: crypto.randomUUID() });
+  if (event.type === "add_to_cart") {
+    trackAdAddToCart({
+      productKey: event.productKey,
+      variantKey: event.variantKey,
+      qty: typeof metricsData.qty === "number" ? metricsData.qty : undefined,
+      unitPriceCents: typeof metricsData.unitPriceCents === "number" ? metricsData.unitPriceCents : undefined,
+    });
+  } else if (event.type === "begin_checkout") {
+    trackAdBeginCheckout({
+      totalCents: typeof metricsData.totalCents === "number" ? metricsData.totalCents : undefined,
+      itemsCount: typeof metricsData.itemsCount === "number" ? metricsData.itemsCount : undefined,
+    });
+  }
   persist(); schedule();
   if (pending.snapshot().length >= ANALYTICS_BATCH_SIZE) void flushAnalytics();
 }

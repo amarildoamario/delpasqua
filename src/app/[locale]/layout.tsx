@@ -2,6 +2,7 @@ import "./globals.css";
 import Navbar from "@/components/Navbar";
 import { Providers } from "./providers";
 import AnalyticsTracker from "@/components/analytics/AnalyticsTracker";
+import AdPlatforms from "@/components/analytics/AdPlatforms";
 import { Manrope } from "next/font/google";
 
 import { NextIntlClientProvider } from 'next-intl';
@@ -78,6 +79,7 @@ export default async function RootLayout({
         <NextIntlClientProvider locale={locale} messages={layoutMessages}>
           <Providers initialCatalog={initialCatalog}>
             <AnalyticsTracker />
+            <AdPlatforms />
             <Navbar initialCatalog={initialCatalog.map((product) => ({ id: product.id, slug: product.slug }))} />
 
             <main>

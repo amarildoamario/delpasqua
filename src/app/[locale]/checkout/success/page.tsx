@@ -306,7 +306,25 @@ async function CheckoutSuccessPage({
     <>
       <main className="min-h-[75vh] bg-gradient-to-b from-neutral-50 via-white to-white">
         <div className="mx-auto max-w-4xl px-4 py-10 sm:py-12">
-          <ClearCartOnSuccess shouldClear={shouldClearCart} />
+          <ClearCartOnSuccess
+            shouldClear={shouldClearCart}
+            purchase={
+              shouldClearCart && !order.isTest
+                ? {
+                    orderId: order.id,
+                    valueEur: order.totalCents / 100,
+                    currency: (order.currency || "eur").toUpperCase(),
+                    itemsCount: qtyTotal,
+                    items: order.items.map((it) => ({
+                      id: it.sku || `${it.productId}:${it.variantId}`,
+                      name: it.title,
+                      quantity: it.qty,
+                      priceEur: it.unitPriceCents / 100,
+                    })),
+                  }
+                : null
+            }
+          />
 
           {!isPaid ? (
             <SuccessAutoRefresh
