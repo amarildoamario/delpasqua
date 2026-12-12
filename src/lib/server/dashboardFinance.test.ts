@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { computeDashboardFinance } from "./dashboardFinance";
 import { readFinanceLedger, summarizeFinanceLedger } from "./financeLedger";
+import { historicalStripeTests, readStripeBankMovements, summarizeStripeBalance } from "./stripeAccounting";
 
 const start = new Date("2026-10-27T23:00:00.000Z"); // 2026-10-28 00:00 Europe/Rome
 const endExclusive = new Date("2026-11-27T23:00:00.000Z"); // 2026-11-28 00:00 Europe/Rome
@@ -122,4 +123,90 @@ test("financial ledger includes a cross-period shop payment and always tracks au
   assert.equal(whole.management.revenueCents, 49980);
   assert.deepEqual(result.revenueByCountry.map(({ country, revenueCents }) => [country, revenueCents]), [["IT", 36490], ["ND", 7000]]);
   assert.equal(result.daily.at(-1)?.revenueCents, 6490);
+});
+
+test("the Stripe transfer export changes fees and Leonardo's credit without changing sales", () => {
+  const stripeAccounting = [
+    ...historicalStripeTests(),
+    ...[
+      { at: sampleOrder.createdAt, collectedCents: 30000, feeCents: 475 },
+      { at: sampleVoucher.paidAt, collectedCents: 7000, feeCents: 130 },
+      { at: new Date("2026-11-28T12:52:00Z"), collectedCents: 6490, feeCents: 122 },
+    ].map((row) => ({ ...row, debitCents: 0, netCents: row.collectedCents - row.feeCents, testCents: 0 })),
+  ];
+  const result = computeDashboardFinance({
+    monthlyOrders: [
+      sampleOrder,
+      { ...sampleOrder, createdAt: new Date("2026-11-28T12:52:00Z"), totalCents: 6490, stripeFeeCents: 122 },
+    ],
+    monthlyVouchers: [sampleVoucher],
+    stripeAccounting,
+    overrides: { "2026-11": { manualStripeFeeCents: 475 } },
+    vatRatePercent: 4,
+    start: new Date("2026-01-01T00:00:00Z"),
+    endExclusive: new Date("2027-01-01T00:00:00Z"),
+  });
+  assert.equal(result.revenueCents, 43490);
+  assert.equal(result.paidTransactions, 3);
+  assert.equal(result.stripeCents, 805);
+  assert.equal(result.testReimbursementCents, 152);
+  assert.equal(result.leonardoCents, 4501);
+  assert.equal(result.monthsDbTotals["2026-05"].testReimbursement, 52);
+  const stripeGross = Object.values(result.monthsDbTotals).reduce((sum, month) => sum + month.stripeCollected, 0);
+  assert.equal(stripeGross, 43642);
+  assert.equal(stripeGross - result.stripeCents, 42837);
+  assert.equal(Object.values(result.monthsDbTotals).reduce((sum, month) => sum + month.stripeNet, 0), 42837);
+  assert.equal(result.netCents, 43490 - 805 - result.vatCents - 4349);
+});
+
+test("Stripe refunds and standalone charges appear at movement date without duplicating fees", () => {
+  const trial = {
+    id: "txn_trial", type: "charge", reporting_category: "charge", source: "ch_known",
+    created: 1795824000, currency: "eur", amount: 50, fee: 26, net: 24,
+  } as const;
+  const refund = {
+    ...trial, id: "txn_refund", type: "refund", reporting_category: "refund", amount: -20, fee: 0, net: -20,
+  } as const;
+  const fee = {
+    ...trial, id: "txn_fee", type: "stripe_fee", reporting_category: "stripe_fee", source: null,
+    amount: -100, fee: 0, net: -100,
+  } as const;
+  const paymentDebit = {
+    ...fee, id: "txn_debit", type: "stripe_balance_payment_debit", reporting_category: "other",
+  } as const;
+  const rows = summarizeStripeBalance([trial, trial, refund, fee, paymentDebit, { ...trial, id: "txn_usd", currency: "usd" }], {
+    charges: new Set(["ch_known"]), intents: new Set(),
+  });
+  assert.equal(rows.reduce((sum, row) => sum + row.collectedCents, 0), 50);
+  assert.equal(rows.reduce((sum, row) => sum + row.feeCents, 0), 126);
+  assert.equal(rows.reduce((sum, row) => sum + row.debitCents, 0), 100);
+  assert.equal(rows.reduce((sum, row) => sum + row.testCents, 0), 30);
+});
+
+test("the Stripe payout uses every settled row and excludes the payout transfer itself", async () => {
+  const sent = {
+    id: "po_report", livemode: true, automatic: true, currency: "eur", amount: 42837, status: "paid",
+    created: 1796100000, arrival_date: 1796272800, reconciliation_status: "completed",
+  };
+  const stripe = {
+    payouts: {
+      async *list() {
+        yield sent;
+        yield { ...sent, id: "po_debit", amount: -100, status: "in_transit", reconciliation_status: "in_progress" };
+        yield { ...sent, id: "po_test", livemode: false };
+      },
+    },
+    balanceTransactions: {
+      async *list({ payout }: { payout: string }) {
+        assert.equal(payout, sent.id);
+        for (const net of [26, 24, 29525, 24, 6870, 6368]) yield { type: "charge", currency: "eur", net };
+        yield { type: "payout", currency: "eur", net: -42837 };
+      },
+    },
+  } as unknown as Parameters<typeof readStripeBankMovements>[0];
+  const movements = await readStripeBankMovements(stripe);
+  assert.deepEqual(movements?.map(({ id, amountCents, reconciledCents }) => [id, amountCents, reconciledCents]), [
+    ["po_report", 42837, 42837],
+    ["po_debit", -100, null],
+  ]);
 });

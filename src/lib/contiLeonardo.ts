@@ -4,12 +4,25 @@ export type ContiLeonardoMonthData = {
   autoShippingCents: number;
   autoVatCents: number;
   autoStripeFeeCents: number;
+  stripeCollectedCents?: number;
+  stripeDebitCents?: number;
+  stripeNetCents?: number;
+  testReimbursementCents?: number;
   orderCount: number;
   tastingCount: number;
   autoTastingGrossCents: number;
   autoTastingVatCents: number;
   autoLeonardoShareCents?: number;
   leonardoShareCents: number;
+};
+
+export type StripeBankMovement = {
+  id: string;
+  createdAt: string;
+  arrivalDate: string;
+  amountCents: number;
+  status: string;
+  reconciledCents: number | null;
 };
 
 export type ContiLeonardoOverrideData = {

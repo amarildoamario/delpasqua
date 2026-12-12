@@ -13,6 +13,7 @@ import {
 } from "@/lib/server/stripeWebhook";
 import { sendTastingBookingAdminEmail, sendTastingConfirmedCustomerEmail } from "@/lib/server/tastingEmail";
 import { processVoucherCheckoutEvent, VOUCHER_CHECKOUT_TYPE } from "@/lib/server/tastingVoucherPayment";
+import { stripeBankMovement, stripePayoutEvents } from "@/lib/server/stripeAccounting";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -369,9 +370,12 @@ export async function POST(req: NextRequest) {
     || event.type === "checkout.session.async_payment_failed" || event.type === "checkout.session.expired"
     ? event.data.object as Stripe.Checkout.Session : null;
   const isVoucher = voucherSession?.metadata?.type === VOUCHER_CHECKOUT_TYPE;
+  const payout = stripePayoutEvents.includes(event.type) && event.data.object.object === "payout"
+    ? event.data.object as Stripe.Payout : null;
   const registration = await registerIncomingStripeWebhookEvent(prisma.stripeWebhookEvent, {
     event,
-    rawBody: isVoucher ? JSON.stringify({ id: event.id, type: event.type, sessionId: voucherSession?.id }) : rawBody,
+    rawBody: payout ? JSON.stringify({ payout: stripeBankMovement(payout) })
+      : isVoucher ? JSON.stringify({ id: event.id, type: event.type, sessionId: voucherSession?.id }) : rawBody,
   });
   if (!registration.shouldProcess) {
     return NextResponse.json(
@@ -385,6 +389,16 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    if (payout) {
+      await prisma.stripeWebhookEvent.update({
+        where: { eventId: event.id },
+        data: {
+          outcome: event.livemode && payout.currency === "eur" ? "processed" : "ignored",
+          processedAt: new Date(),
+        },
+      });
+      return NextResponse.json({ received: true }, { status: 200 });
+    }
     if (isVoucher && voucherSession) {
       if (await processVoucherCheckoutEvent(event, voucherSession)) scheduleOutboxBatch({ limit: 1 });
       return NextResponse.json({ received: true }, { status: 200 });

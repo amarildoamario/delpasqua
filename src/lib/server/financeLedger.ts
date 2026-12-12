@@ -1,11 +1,12 @@
 import type { PrismaClient } from "@/generated/prisma";
-import Stripe from "stripe";
+import type Stripe from "stripe";
 import { normalizeCommercialTransactions, summarizeCommercialEconomics } from "./commercialTransactions";
 import { computeDashboardFinance, type MonthlyFinanceOverride } from "./dashboardFinance";
-import { databasePolicy } from "./databaseSafety.mjs";
 import { toRomeDateISO } from "./metricsAnalyticsV6";
+import { historicalStripeTests, liveStripeAccountingClient, readStripeAccounting } from "./stripeAccounting";
 import { readTastingLedger } from "./tastingLedger";
 import { paidVouchersInPeriod, readVoucherCheckouts } from "./voucherMetrics";
+import { VOUCHER_TEST_AMOUNT_CENTS } from "./voucherTest";
 
 const PAID_STATUSES = [
   "PAGATO", "IN_PREPARAZIONE", "SPEDITO", "CONSEGNATO", "RIMBORSATO", "PARZIALMENTE_RIMBORSATO",
@@ -14,12 +15,6 @@ const PAID_STATUSES = [
 type Period = { start: Date; endExclusive: Date };
 type LedgerDb = Pick<PrismaClient, "order"> & Partial<Pick<PrismaClient,
   "tastingVoucher" | "tastingVoucherCheckout" | "tastingBooking" | "stripeWebhookEvent">>;
-
-function liveStripe() {
-  return process.env.STRIPE_SECRET_KEY && databasePolicy().mode === "deployed-production"
-    ? new Stripe(process.env.STRIPE_SECRET_KEY, { apiVersion: "2026-01-28.clover" })
-    : null;
-}
 
 async function readOrderFee(stripe: Stripe, order: {
   stripePaymentIntentId: string | null;
@@ -58,7 +53,24 @@ export async function readFinanceLedger(
   period?: Period,
   voucherCheckouts?: ReturnType<typeof readVoucherCheckouts>,
 ) {
-  const stripe = liveStripe();
+  const stripe = liveStripeAccountingClient();
+  const accounting = stripe && Promise.all([
+    db.order.findMany({
+      where: { isTest: true, paymentProvider: "stripe" },
+      select: { stripeChargeId: true, stripePaymentIntentId: true },
+    }),
+    db.tastingVoucher?.findMany({
+      where: { checkout: { livemode: true }, OR: [{ isTest: true }, { totalCents: VOUCHER_TEST_AMOUNT_CENTS }] },
+      select: { stripePaymentIntentId: true },
+    }) ?? [],
+  ]).then(([orders, vouchers]) => readStripeAccounting(stripe, {
+    charges: new Set(orders.flatMap(({ stripeChargeId }) => stripeChargeId ? [stripeChargeId] : [])),
+    intents: new Set([...orders, ...vouchers].flatMap(({ stripePaymentIntentId }) =>
+      stripePaymentIntentId ? [stripePaymentIntentId] : [])),
+  }, period)).catch((error: unknown) => {
+    console.warn("[FINANCE LEDGER] Stripe accounting unavailable", { type: (error as Error).name });
+    return null;
+  });
   const range = period ? { gte: period.start, lt: period.endExclusive } : undefined;
   const paidOrLegacy = [
     { paidAt: range ?? { not: null } },
@@ -129,6 +141,8 @@ export async function readFinanceLedger(
 
   return {
     monthlyOrders, monthlyVouchers, transactions, ordersById,
+    stripeAccounting: await accounting,
+    recordedStripeTests: stripe ? historicalStripeTests(period) : [],
     unresolvedTastingPayments: tastings.unresolvedBookings,
     unresolvedTastingDates: tastings.unresolvedPaymentDates,
   };

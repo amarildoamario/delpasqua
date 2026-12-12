@@ -23,6 +23,7 @@ import {
   type ContiLeonardoEditableField as EditableField,
   type ContiLeonardoMonthData as MonthData,
   type ContiLeonardoOverrideData as OverrideData,
+  type StripeBankMovement,
 } from "@/lib/contiLeonardo";
 
 declare global {
@@ -62,6 +63,12 @@ function centsToInputValue(cents: number, allowEmpty = false) {
   return (cents / 100).toFixed(2);
 }
 
+const payoutDateFormat = new Intl.DateTimeFormat("it-IT", { dateStyle: "medium", timeZone: "Europe/Rome" });
+const payoutYearFormat = new Intl.DateTimeFormat("it-IT", { year: "numeric", timeZone: "Europe/Rome" });
+const payoutStatuses: Record<string, string> = {
+  paid: "Pagato", pending: "In attesa", in_transit: "In transito", canceled: "Annullato", failed: "Non riuscito",
+};
+
 export default function ContiLeonardoPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -75,6 +82,9 @@ export default function ContiLeonardoPage() {
   const [vatRatePercent, setVatRatePercent] = useState(4);
   const [tastingVatRate, setTastingVatRate] = useState(10);
   const [unresolvedTastingPayments, setUnresolvedTastingPayments] = useState(0);
+  const [stripeOfficial, setStripeOfficial] = useState(false);
+  const [stripeBankMovements, setStripeBankMovements] = useState<StripeBankMovement[] | null>(null);
+  const [stripeBankMovementsLive, setStripeBankMovementsLive] = useState(false);
 
   const [parsedGls, setParsedGls] = useState<ParsedGlsInvoice | null>(null);
   const [targetGlsMonth, setTargetGlsMonth] = useState("");
@@ -105,6 +115,9 @@ export default function ContiLeonardoPage() {
       setVatRatePercent(json.vatRate ?? 4);
       setTastingVatRate(json.tastingVatRate ?? 10);
       setUnresolvedTastingPayments(json.unresolvedTastingPayments ?? 0);
+      setStripeOfficial(json.stripeOfficial === true);
+      setStripeBankMovements(json.stripeBankMovements ?? null);
+      setStripeBankMovementsLive(json.stripeBankMovementsLive === true);
     } catch (error) {
       setLoadFailed(true);
       console.error("Errore fetch dati conti leonardo:", error);
@@ -174,8 +187,9 @@ export default function ContiLeonardoPage() {
   const availableYears = useMemo(() => {
     const years = new Set<string>();
     allMonths.forEach((month) => years.add(month.split("-")[0]));
+    stripeBankMovements?.forEach(({ createdAt }) => years.add(payoutYearFormat.format(new Date(createdAt))));
     return Array.from(years).sort((a, b) => b.localeCompare(a));
-  }, [allMonths]);
+  }, [allMonths, stripeBankMovements]);
 
   const filteredMonths = useMemo(() => {
     if (selectedYear === "all") return allMonths;
@@ -203,16 +217,13 @@ export default function ContiLeonardoPage() {
       };
 
       const ov = overrides[month] || {};
-      // Fatturato e Quota Leonardo si aggiornano sempre automaticamente dagli incassi reali.
       const actualGrossCents = db.autoGrossCents;
       const actualShippingCents =
         ov.manualGlsCents !== undefined ? ov.manualGlsCents : db.autoShippingCents;
       const actualVatCents =
         ov.manualVatCents !== undefined ? ov.manualVatCents : db.autoVatCents;
-      const actualStripeCents =
-        ov.manualStripeFeeCents !== undefined
-          ? ov.manualStripeFeeCents
-          : db.autoStripeFeeCents;
+      const manualStripeCents = stripeOfficial ? undefined : ov.manualStripeFeeCents;
+      const actualStripeCents = manualStripeCents ?? db.autoStripeFeeCents;
 
       return {
         month,
@@ -230,12 +241,16 @@ export default function ContiLeonardoPage() {
         isVatOverridden: ov.manualVatCents !== undefined,
         autoStripeCents: db.autoStripeFeeCents,
         actualStripeCents,
-        isStripeOverridden: ov.manualStripeFeeCents !== undefined,
+        isStripeOverridden: manualStripeCents !== undefined,
+        stripeCollectedCents: db.stripeCollectedCents ?? 0,
+        stripeDebitCents: db.stripeDebitCents ?? 0,
+        stripeNetCents: db.stripeNetCents ?? 0,
+        testReimbursementCents: db.testReimbursementCents ?? 0,
         leonardoShareCents: computeMonthLeonardoShareCents(db),
         pdfGlsFileName: ov.pdfGlsFileName,
       };
     });
-  }, [filteredMonths, monthsData, overrides]);
+  }, [filteredMonths, monthsData, overrides, stripeOfficial]);
 
   const totals = useMemo(() => {
     let autoGross = 0;
@@ -247,6 +262,10 @@ export default function ContiLeonardoPage() {
     let autoStripe = 0;
     let actualStripe = 0;
     let leonardoShare = 0;
+    let testReimbursement = 0;
+    let stripeCollected = 0;
+    let stripeDebit = 0;
+    let stripeNet = 0;
     let ordersCount = 0;
     let tastingCount = 0;
     let tastingGross = 0;
@@ -262,6 +281,10 @@ export default function ContiLeonardoPage() {
       autoStripe += detail.autoStripeCents;
       actualStripe += detail.actualStripeCents;
       leonardoShare += detail.leonardoShareCents;
+      testReimbursement += detail.testReimbursementCents;
+      stripeCollected += detail.stripeCollectedCents;
+      stripeDebit += detail.stripeDebitCents;
+      stripeNet += detail.stripeNetCents;
       ordersCount += detail.orderCount;
       tastingCount += detail.tastingCount;
       tastingGross += detail.autoTastingGrossCents;
@@ -278,12 +301,18 @@ export default function ContiLeonardoPage() {
       autoStripe,
       actualStripe,
       leonardoShare,
+      testReimbursement,
+      stripeCollected,
+      stripeDebit,
+      stripeNet,
       ordersCount,
       tastingCount,
       tastingGross,
       tastingVat,
     };
   }, [financialDetails]);
+  const filteredBankMovements = stripeBankMovements?.filter(({ createdAt }) =>
+    selectedYear === "all" || payoutYearFormat.format(new Date(createdAt)) === selectedYear);
 
   const cleanAndParseNumber = (str: string) => {
     const clean = str.replace(/[^\d,.]/g, "").trim();
@@ -712,24 +741,36 @@ export default function ContiLeonardoPage() {
 
         <div className="flex h-full flex-col rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm">
           <div className="flex min-h-[20px] items-center justify-between gap-2 text-[11px] font-bold uppercase tracking-wider text-neutral-500">
-            <span>Stripe</span>
+            <span>Commissioni Stripe</span>
           </div>
           <div className="mt-2.5 text-2xl font-extrabold leading-none tracking-tight text-rose-700 tabular-nums">
             {euro(totals.actualStripe)}
           </div>
           <dl className="mt-4 space-y-1.5 border-t border-neutral-100 pt-3 text-[11px]">
             <div className="flex items-baseline justify-between gap-2">
-              <dt className="text-neutral-500">Automatico</dt>
+              <dt className="text-neutral-500">{stripeOfficial ? "Incassi Stripe lordi" : "Automatico"}</dt>
               <dd className="font-semibold text-neutral-700 tabular-nums">
-                {euro(totals.autoStripe)}
+                {euro(stripeOfficial ? totals.stripeCollected : totals.autoStripe)}
               </dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
-              <dt className="text-neutral-500">Calcolo</dt>
+              <dt className="text-neutral-500">Fonte</dt>
               <dd className="font-semibold text-neutral-800">
-                Fee reali / stima
+                {stripeOfficial ? "Estratto Stripe" : "Dati registrati e stime"}
               </dd>
             </div>
+            {stripeOfficial && (
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="text-neutral-500">Netto Stripe prima dei bonifici</dt>
+                <dd className="font-semibold text-neutral-800 tabular-nums">{euro(totals.stripeNet)}</dd>
+              </div>
+            )}
+            {stripeOfficial && totals.stripeDebit !== 0 && (
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="text-neutral-500">Addebiti sul saldo Stripe</dt>
+                <dd className="font-semibold text-neutral-800 tabular-nums">{euro(totals.stripeDebit)}</dd>
+              </div>
+            )}
           </dl>
         </div>
 
@@ -743,16 +784,64 @@ export default function ContiLeonardoPage() {
           </div>
           <dl className="mt-4 space-y-1.5 border-t border-white/15 pt-3 text-[11px]">
             <div className="flex items-baseline justify-between gap-2">
-              <dt className="text-emerald-100/80">Percentuale</dt>
-              <dd className="font-bold text-white tabular-nums">10%</dd>
+              <dt className="text-emerald-100/80">10% sugli incassi commerciali</dt>
+              <dd className="font-bold text-white tabular-nums">{euro(totals.leonardoShare - totals.testReimbursement)}</dd>
             </div>
             <div className="flex items-baseline justify-between gap-2">
-              <dt className="text-emerald-100/80">Base</dt>
-              <dd className="font-bold text-white">Checkout pagati</dd>
+              <dt className="text-emerald-100/80">Rimborso prove</dt>
+              <dd className="font-bold text-white tabular-nums">{euro(totals.testReimbursement)}</dd>
             </div>
           </dl>
         </div>
       </div>
+
+      <section className="rounded-3xl border border-neutral-200 bg-white p-4 shadow-sm sm:p-6" aria-labelledby="stripe-bank-title">
+        <h3 id="stripe-bank-title" className="text-base font-extrabold text-neutral-950">Bonifici e addebiti Stripe sul conto</h3>
+        {filteredBankMovements?.length && !stripeBankMovementsLive ? (
+          <p className="mt-2 text-xs text-neutral-600">Ultimo stato ricevuto da Stripe.</p>
+        ) : null}
+        {filteredBankMovements?.length ? (
+          <div className="mt-4 overflow-x-auto">
+            <table className="w-full min-w-[35rem] text-left text-xs tabular-nums">
+              <thead className="text-neutral-600">
+                <tr className="border-b border-neutral-200">
+                  <th scope="col" className="p-2">Movimento</th>
+                  <th scope="col" className="p-2">Partenza</th>
+                  <th scope="col" className="p-2">Arrivo previsto</th>
+                  <th scope="col" className="p-2">Stato</th>
+                  <th scope="col" className="p-2 text-right">Importo Stripe</th>
+                  <th scope="col" className="p-2 text-right">Netto riconciliato</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredBankMovements.map((movement) => (
+                  <tr key={movement.id} className="border-b border-neutral-100 last:border-0">
+                    <td className="p-2">
+                      <a className="font-semibold underline" href={`https://dashboard.stripe.com/payouts/${movement.id}`}>
+                        {movement.amountCents < 0 ? "Addebito" : "Bonifico"}
+                      </a>
+                    </td>
+                    <td className="p-2">{payoutDateFormat.format(new Date(movement.createdAt))}</td>
+                    <td className="p-2">{payoutDateFormat.format(new Date(movement.arrivalDate))}</td>
+                    <td className="p-2">{payoutStatuses[movement.status] ?? movement.status}</td>
+                    <td className="p-2 text-right font-semibold">{euro(movement.amountCents)}</td>
+                    <td className="p-2 text-right">
+                      {movement.reconciledCents === null ? "—" : euro(movement.reconciledCents)}
+                      {movement.reconciledCents !== null && movement.reconciledCents !== movement.amountCents && (
+                        <span className="block text-amber-800">Scarto {euro(movement.amountCents - movement.reconciledCents)}</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="mt-2 text-xs text-neutral-600">
+            {filteredBankMovements ? "Nessun movimento nel periodo selezionato." : "Movimenti bancari Stripe non disponibili."}
+          </p>
+        )}
+      </section>
 
       <div className="rounded-3xl border border-neutral-200 bg-white p-4 sm:p-6 shadow-sm">
         <div className="mb-5 sm:mb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 border-b border-neutral-200 pb-4">
@@ -825,7 +914,7 @@ export default function ContiLeonardoPage() {
                   </div>
                   <div className="shrink-0 text-right tabular-nums">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
-                      Leonardo 10%
+                      Quota Leonardo
                     </div>
                     <div className="text-base font-black text-emerald-700">
                       {euro(detail.leonardoShareCents)}
@@ -960,15 +1049,19 @@ export default function ContiLeonardoPage() {
                       ) : null}
                     </span>
                     <span className="block text-[10px] font-semibold text-neutral-500 tabular-nums">
-                      Auto {euro(detail.autoStripeCents)}
+                      {stripeOfficial ? `Estratto Stripe · lordi ${euro(detail.stripeCollectedCents)}` : `Auto ${euro(detail.autoStripeCents)}`}
                     </span>
+                    {detail.stripeDebitCents !== 0 && (
+                      <span className="block text-[10px] text-neutral-500">Addebiti sul saldo {euro(detail.stripeDebitCents)}</span>
+                    )}
                     <input
                       key={`${detail.month}-mobile-stripe-${detail.actualStripeCents}-${detail.isStripeOverridden}`}
                       type="text"
                       inputMode="decimal"
                       aria-label={`Stripe ${detail.month}`}
+                      readOnly={stripeOfficial}
                       defaultValue={centsToInputValue(detail.actualStripeCents)}
-                      onBlur={(event) =>
+                      onBlur={stripeOfficial ? undefined : (event) =>
                         handleOverrideChange(
                           detail.month,
                           "manualStripeFeeCents",
@@ -1000,7 +1093,7 @@ export default function ContiLeonardoPage() {
                   <th className="px-4 py-3 text-right">Spedizioni</th>
                   <th className="px-4 py-3 text-right">IVA</th>
                   <th className="px-4 py-3 text-right">Stripe</th>
-                  <th className="rounded-r-xl py-3 pl-4 pr-3 text-right">Leonardo 10%</th>
+                  <th className="rounded-r-xl py-3 pl-4 pr-3 text-right">Quota Leonardo</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-200 text-neutral-950">
@@ -1158,13 +1251,18 @@ export default function ContiLeonardoPage() {
                               <span>Auto</span>
                             </button>
                           ) : null}
-                          <span>Auto {euro(detail.autoStripeCents)}</span>
+                          <span>{stripeOfficial ? `Lordi ${euro(detail.stripeCollectedCents)}` : `Auto ${euro(detail.autoStripeCents)}`}</span>
                         </div>
+                        {detail.stripeDebitCents !== 0 && (
+                          <span className="text-[10px] text-neutral-500">Addebiti {euro(detail.stripeDebitCents)}</span>
+                        )}
                         <input
                           key={`${detail.month}-stripe-${detail.actualStripeCents}-${detail.isStripeOverridden}`}
                           type="text"
+                          aria-label={`Stripe ${detail.month}`}
+                          readOnly={stripeOfficial}
                           defaultValue={centsToInputValue(detail.actualStripeCents)}
-                          onBlur={(event) =>
+                          onBlur={stripeOfficial ? undefined : (event) =>
                             handleOverrideChange(
                               detail.month,
                               "manualStripeFeeCents",
@@ -1190,7 +1288,7 @@ export default function ContiLeonardoPage() {
                     <td className="py-3.5 pl-4 pr-3 text-right align-middle">
                       <div className="inline-flex flex-col items-end gap-0.5 tabular-nums">
                         <span className="text-[10px] font-semibold text-emerald-700/75">
-                          10% lordo
+                          {detail.testReimbursementCents !== 0 ? `Prove ${euro(detail.testReimbursementCents)}` : "10% lordo"}
                         </span>
                         <span className="text-sm font-black text-emerald-700">
                           {euro(detail.leonardoShareCents)}
@@ -1213,9 +1311,9 @@ export default function ContiLeonardoPage() {
             Logica Contabile
           </h4>
           <p className="text-xs leading-relaxed text-neutral-600">
-            Il fatturato e la quota Leonardo (10%) si aggiornano sempre automaticamente dagli incassi reali di shop, preventivi, voucher e degustazioni nel mese del pagamento.
-            L&apos;IVA è inclusa nel prezzo; le commissioni Stripe usano i dati effettivi quando disponibili e una stima quando mancano.
-            Spedizioni (GLS), IVA e Stripe possono essere rettificati manualmente se necessario.
+            La quota Leonardo include il 10% degli incassi commerciali e il rimborso degli importi anticipati per le prove.
+            Gli incassi e le commissioni Stripe vengono letti dall&apos;estratto conto Stripe.
+            Il dettaglio dei bonifici automatici appare quando Stripe completa la riconciliazione.
           </p>
         </div>
       </div>
