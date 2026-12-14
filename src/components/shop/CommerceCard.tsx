@@ -10,7 +10,6 @@ import { formatStorefrontPrice } from "@/lib/money";
 import { getLocalizedProductHref, getCleanSize } from "@/lib/productSlugs";
 import { italyShippingCost } from "@/lib/shippingConfig";
 import { formatPricePerLiter, getVariantDiscountInfo, getVariantPricePerLiterCents } from "@/lib/variantPricing";
-import Image from "next/image";
 import { FavoriteButton } from "./FavoriteButton";
 import ProductCardImage from "../ProductCardImage";
 
@@ -96,12 +95,12 @@ export function CommerceCard({ productId, fixedVariant, source, list = true }: C
     <article data-commerce={productId} className={`group flex min-w-0 flex-col rounded-[5px] border shadow-sm ${dark
       ? "border-[#354536] bg-[#111b13] text-stone-100"
       : "border-[#e8dfd5] bg-white text-[#1f1a17]"}`}>
-      <div className={`grid flex-1 items-center sm:block ${list ? "grid-cols-[32%_minmax(0,1fr)]" : "grid-cols-1"}`}>
-        <div className="relative">
+      <div className={`grid flex-1 sm:block ${list ? "grid-cols-[44%_minmax(0,1fr)] items-stretch" : "grid-cols-1"}`}>
+        <div className={`relative ${list ? "h-full sm:h-auto" : ""}`}>
         <Link data-testid="product-card" data-slug={product.slug} href={href} prefetch={false} onClick={onOpen}
           aria-label={title + " · " + label}
-          className={`relative block overflow-hidden rounded-[5px] sm:h-56 lg:h-60 ${list ? "h-40" : "h-52"}`}>
-          {image && (dark ? <Image fill src={image} alt={title + " · " + label} className="object-contain p-2 transition-transform duration-500 group-hover:scale-105" sizes="(max-width:639px) 140px, 320px" /> : <ProductCardImage src={image} alt={title + " · " + label} sizes="(max-width:639px) 140px, 320px" />)}
+          className={`relative block overflow-hidden rounded-[5px] sm:h-72 lg:h-80 ${list ? "h-full min-h-[224px] sm:min-h-0" : "h-72"}`}>
+          {image && <ProductCardImage dark={dark} src={image} alt={title + " · " + label} sizes="(max-width:639px) 360px, 440px" />}
         </Link>
         {source === "shop" && <FavoriteButton />}
         </div>

@@ -1,5 +1,5 @@
 import { formatStorefrontPrice } from "@/lib/money";
-import Image from "next/image";
+import ProductCardImage from "@/components/ProductCardImage";
 import { getTranslations } from "next-intl/server";
 
 import { Link } from "@/i18n/routing";
@@ -97,13 +97,11 @@ export default async function AcquistaPage({ params }: { params: Promise<{ local
                 prefetch={false}
                 className="group overflow-hidden rounded-[5px] border border-[#ede8e0] bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-lg"
               >
-                <div className="relative aspect-square bg-white">
+                <div className="relative aspect-[4/5] bg-white">
                   {image ? (
-                    <Image
+                    <ProductCardImage
                       src={image}
                       alt={product.imageAlt ?? title}
-                      fill
-                      className="object-contain p-5 transition group-hover:scale-[1.03]"
                       sizes="(max-width: 1024px) 50vw, 25vw"
                     />
                   ) : null}

@@ -1,7 +1,7 @@
 "use client";
 import type { CartStatusTemplates, CountryItem } from "./cartData";
 
-import Image from "next/image";
+import ProductCardImage from "@/components/ProductCardImage";
 import { Link } from "@/i18n/routing";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { useLocale, useTranslations } from "next-intl";
@@ -365,16 +365,15 @@ export default function CartPageClient({
                       >
                         <Link
                           href={line.href}
-                          className="relative h-24 w-16 shrink-0 overflow-hidden rounded-[5px] bg-transparent sm:h-32 sm:w-28"
+                          className="relative h-28 w-24 shrink-0 overflow-hidden rounded-[5px] bg-[#fdfaf7] sm:h-36 sm:w-32"
                           aria-label={t("page.open_product", { title: line.title })}
                         >
                           {line.imageSrc ? (
-                            <Image
+                            <ProductCardImage
                               src={line.imageSrc}
                               alt={line.imageAlt}
-                              fill
-                              sizes="(max-width: 640px) 96px, 112px"
-                              className="object-contain p-1"
+                              sizes="(max-width: 640px) 96px, 128px"
+                              plain
                             />
                           ) : (
                             <div className="h-full w-full bg-transparent" />

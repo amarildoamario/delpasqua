@@ -8,7 +8,7 @@ import {
   getVariantPricePerLiterCents,
 } from "@/lib/variantPricing";
 
-import { isUniformProductImage, shouldContainProductImage } from "@/lib/productImageFit";
+import ProductCardImage from "@/components/ProductCardImage";
 
 import Image from "next/image";
 import { useMemo, useState, useEffect, useRef } from "react";
@@ -609,7 +609,7 @@ export default function ProductDetailsClient({
         </div>
         <div className="min-w-0 lg:col-start-1 lg:row-start-1 lg:row-span-2">
           {/* Visualizzatore Principale */}
-          <div className="relative overflow-hidden rounded-[5px] bg-[#FAF7F2] border border-[#E7DEC8] h-44 sm:h-60 lg:h-auto lg:aspect-[4/5] shadow-[0_12px_40px_rgba(0,0,0,0.03)] group">
+          <div className="relative overflow-hidden rounded-[5px] bg-[#FAF7F2] border border-[#E7DEC8] h-[360px] sm:h-[460px] lg:h-auto lg:aspect-[4/5] shadow-[0_12px_40px_rgba(0,0,0,0.03)] group">
             {/* Badges in alto a sinistra/destra */}
             <div className="absolute left-4 right-4 top-4 z-10 flex items-center justify-between pointer-events-none select-none w-[calc(100%-32px)]">
               {(() => {
@@ -665,16 +665,16 @@ export default function ProductDetailsClient({
                   animate={{ opacity: 1, filter: "blur(0px)" }}
                   exit={{ opacity: 0, filter: "blur(4px)" }}
                   transition={{ duration: 0.3 }}
-                  className="absolute inset-0"
+                  className="absolute inset-0 cursor-zoom-in bg-[#FAF7F2]"
+                  onClick={() => openLightbox(galleryImages.indexOf(activeImage))}
                 >
-                  <Image
+                  <ProductCardImage
                     src={activeImage}
                     alt={breadcrumbTitle}
-                    fill
-                    className={`${isUniformProductImage(activeImage) || shouldContainProductImage(activeImage) ? "object-contain" : "object-cover"} ${shouldContainProductImage(activeImage) ? "p-6 sm:p-8" : ""} cursor-zoom-in transition-transform duration-500 group-hover:scale-[1.02]`}
                     sizes="(max-width: 1024px) 100vw, 50vw"
+                    plain
                     priority
-                    onClick={() => openLightbox(galleryImages.indexOf(activeImage))}
+                    className="transition-transform duration-500 group-hover:scale-[1.02]"
                   />
                 </motion.div>
               ) : (
@@ -703,17 +703,17 @@ export default function ProductDetailsClient({
                     whileHover={{ scale: 1.04 }}
                     whileTap={{ scale: 0.96 }}
                     onClick={() => handleFormatSelect(item)}
-                    className="relative flex flex-col items-center gap-1 cursor-pointer group/thumb w-10 lg:w-14"
+                    className="relative flex flex-col items-center gap-1 cursor-pointer group/thumb w-14 lg:w-16"
                   >
                     <div className={`relative aspect-square w-full overflow-hidden rounded-[5px] bg-[#FAF7F2] border transition-all ${
                       isActive ? "border-2 border-[#B5945B] ring-1 ring-[#B5945B]/20" : "border-neutral-200 hover:border-neutral-400"
                     }`}>
-                      <Image
+                      <ProductCardImage
                         src={item.src}
                         alt={item.alt || `${idx + 1}`}
-                        fill
-                        className={`${isUniformProductImage(item.src) || shouldContainProductImage(item.src) ? "object-contain" : "object-cover"} ${shouldContainProductImage(item.src) ? "p-1.5" : ""} transition-transform duration-300 group-hover/thumb:scale-105`}
                         sizes="72px"
+                        plain
+                        className="transition-transform duration-300 group-hover/thumb:scale-105"
                       />
                     </div>
                     {thumbLabel && (

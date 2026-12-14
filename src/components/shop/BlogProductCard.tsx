@@ -32,10 +32,10 @@ export default function BlogProductCard({ product }: { product: BlogProduct }) {
       )}
     >
       <div className={cn(
-        "relative min-h-[140px] w-[29%] max-w-36 shrink-0 self-stretch motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/product:scale-[1.025] lg:w-[31%] lg:max-w-[204px]",
-        besideTitle && "lg:aspect-[4/3] lg:w-full lg:max-w-none",
+        "relative min-h-[184px] w-[38%] max-w-44 shrink-0 self-stretch motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/product:scale-[1.025] lg:min-h-[220px] lg:w-[38%] lg:max-w-[248px]",
+        besideTitle && "lg:aspect-[4/4.5] lg:min-h-0 lg:w-full lg:max-w-none",
       )}>
-        <ProductCardImage src={product.image} alt="" sizes="(min-width: 1024px) 320px, 240px" plain />
+        <ProductCardImage src={product.image} alt="" sizes="(min-width: 1024px) 360px, 260px" plain />
       </div>
       <div className="min-w-0 flex-1">
         <p className={cn(

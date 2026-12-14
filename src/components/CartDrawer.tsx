@@ -1,6 +1,6 @@
 "use client";
 
-import Image from "next/image";
+import ProductCardImage from "@/components/ProductCardImage";
 import { Link } from "@/i18n/routing";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale } from "next-intl";
@@ -552,14 +552,13 @@ function CartLineCard({
     <Card className="overflow-hidden rounded-[5px] border-[#e8e0d6]/70 bg-white shadow-[0_8px_24px_rgba(24,24,27,0.12),0_1px_3px_rgba(24,24,27,0.08)]">
       <CardContent className="p-3 sm:p-4">
         <div className="flex gap-3 sm:gap-4">
-          <div className="relative h-24 w-16 shrink-0 overflow-hidden rounded-[5px] bg-transparent sm:h-28 sm:w-28">
+          <div className="relative h-28 w-24 shrink-0 overflow-hidden rounded-[5px] bg-[#fdfaf7] sm:h-32 sm:w-32">
             {imageSrc ? (
-              <Image
+              <ProductCardImage
                 src={imageSrc}
                 alt={imageAlt}
-                fill
-                sizes="(min-width: 640px) 112px, 96px"
-                className="object-contain p-1"
+                sizes="(min-width: 640px) 128px, 96px"
+                plain
               />
             ) : (
               <div className="flex h-full w-full items-center justify-center">

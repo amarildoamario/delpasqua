@@ -24,27 +24,30 @@ export function getProductCardImagePresentation(imageSrc: string): {
 } {
   // EVO has two real container shapes. Legacy URLs are rewritten to these photos.
   if (/\/EVO-latta-750ml(?:-v2)?\.webp(?:[?#]|$)/.test(imageSrc)) {
-    return { canvas: [1200, 1800], bounds: [439, 120, 322, 1560], height: 74 }
+    return { canvas: [1200, 1800], bounds: [430, 111, 341, 1579], height: 86 }
   }
   if (/\/EVO-latta-(?:1|3|5)lt(?:-v2)?\.(?:webp|png)(?:[?#]|$)/.test(imageSrc)) {
-    return { canvas: [1200, 1800], bounds: [241, 120, 718, 1560], height: 62 }
+    return { canvas: [1200, 1800], bounds: [231, 111, 738, 1579], height: 78 }
   }
   if (isUniformProductImage(imageSrc)) {
     if (imageSrc.includes("-latta-") || imageSrc.includes("EVO-latta-")) {
-      return { canvas: [1200, 1800], bounds: [20, 120, 1160, 1560], height: 62 }
+      return { canvas: [1200, 1800], bounds: [22, 120, 1156, 1560], height: 76 }
     }
-    return { canvas: [1200, 1800], bounds: [0, 90, 1200, 1620], height: 84 }
+    if (imageSrc.includes("-bottiglia-500ml")) {
+      return { canvas: [1200, 1800], bounds: [422, 92, 356, 1616], height: 92 }
+    }
+    return { canvas: [1200, 1800], bounds: [397, 92, 406, 1616], height: 92 }
   }
   if (imageSrc.includes("EVO-750-ml-gpt.png") || imageSrc.includes("EVO-500ml-transparent.png")) {
-    return { canvas: [1024, 1536], bounds: [207, 77, 606, 1340], height: 84 }
+    return { canvas: [1024, 1536], bounds: [212, 83, 597, 1328], height: 92 }
   }
   if (/\/(tartufo|peperoncino)\.jpg(?:[?#]|$)/.test(imageSrc)) {
-    return { canvas: [1024, 1024], bounds: [450, 274, 125, 546], height: 80 }
+    return { canvas: [1024, 1024], bounds: [451, 276, 123, 542], height: 90 }
   }
   if (imageSrc.includes("vino-vittoria.png")) {
-    return { canvas: [1023, 1537], bounds: [316, 56, 383, 1414], height: 84 }
+    return { canvas: [1023, 1537], bounds: [322, 62, 371, 1447], height: 92 }
   }
-  return { canvas: [1, 1], bounds: [0, 0, 1, 1], height: 72 }
+  return { canvas: [1, 1], bounds: [0, 0, 1, 1], height: 86 }
 }
 
 export function shouldContainProductImage(imageSrc?: string | null) {
