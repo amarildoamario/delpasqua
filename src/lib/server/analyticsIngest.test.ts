@@ -154,3 +154,12 @@ test("requests carrying an active admin_session cookie pass its hash to the sing
   assert.equal(await saveAnalyticsBatch(db, [event()], adminReq, now), 1);
   assert.match(String(seenHash), /^[a-f0-9]{64}$/);
 });
+
+test("add_to_cart preserves only recognized storefront sources", () => {
+  for (const source of ["landing", "shop", "product", "related", "cart", "home", "private@example.com"]) {
+    const [row] = prepareAnalyticsEvents([event({
+      type: "add_to_cart", productKey: "evo-latta", variantKey: "5lt", data: { source, qty: 1 },
+    })], request(), now);
+    assert.equal((row.data as Record<string, unknown>).source, source.includes("@") ? undefined : source);
+  }
+});

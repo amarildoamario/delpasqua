@@ -6,8 +6,9 @@ import { getTranslations } from "next-intl/server";
 import { readPublicCatalog, readPublicCatalogWithMerch } from "@/lib/server/catalog";
 import { findProductBySlug, getLocalizedProductSlug, translateVariantLabel, translateVariantTitle } from "@/lib/productSlugs";
 import { makeInventorySku } from "@/lib/inventorySku";
-import { prisma } from "@/lib/server/prisma";
-import { SHIPPING_RULES } from "@/lib/shippingConfig";
+import { getAvailabilityBySkus } from "@/lib/server/inventoryRead";
+import { getStoreSettings } from "@/lib/server/settings";
+import { getActiveShippingRules, italyShippingCost, italyShippingRule } from "@/lib/shippingConfig";
 import Footer from "@/components/Footer";
 import ProductDetailsClient from "./ProductDetailsClient";
 import { copy, detailCopy, getProductSpecs, type ProductSpecData } from "./productDetailsData";
@@ -23,7 +24,7 @@ import type { Metadata } from "next";
 import { locales } from "@/i18n/pathnames";
 
 export const revalidate = 3600;
-export const dynamic = "force-static";
+
 
 type Specs = Record<string, string>;
 
@@ -43,6 +44,7 @@ type ProductVariant = {
 type Product = {
   id: string;
   slug: string;
+  freeShipping?: boolean;
   category: string;
   title: string;
   subtitle?: string;
@@ -182,8 +184,9 @@ function parseMeasurement(label: string, id: string) {
 }
 
 async function ProductPage({
-  params,
+  params, searchParams,
 }: {
+  searchParams: Promise<{ v?: string | string[] }>;
   params: Promise<{ locale: string; prodotto: string }>;
 }) {
   const { locale, prodotto } = await params;
@@ -271,31 +274,20 @@ async function ProductPage({
 
   // Fetch real availability for each variant SKU from the database
   const skus = variants.map(v => makeInventorySku(product.id, v.id, v.sku));
-  let inventoryItems: { sku: string; stock: number; reserved: number }[] = [];
-  try {
-    inventoryItems = await prisma.inventoryItem.findMany({
-      where: { sku: { in: skus } },
-      select: { sku: true, stock: true, reserved: true }
-    });
-  } catch (err) {
-    console.warn("⚠️ Fallback: Database unreachable in product page. Using default availability.", err);
-  }
-  const availabilityMap = new Map(
-    skus.map(sku => {
-      const item = inventoryItems.find(i => i.sku === sku);
-      return [sku, item ? Math.max(0, item.stock - item.reserved) : 99];
-    })
-  );
+  const [{ v }, availabilityMap, settings] = await Promise.all([
+    searchParams, getAvailabilityBySkus(skus).catch(() => null), getStoreSettings(),
+  ]);
+  const initialVariant = variants.find(variant => variant.id === v) ?? variants[0];
+  const rates = italyShippingRule(settings);
 
   const returnUrl = absoluteUrl(localizedPath("/resi", locale));
 
-  const shippingDetails = Object.values(SHIPPING_RULES)
-    .filter(rule => rule.countryCode !== "EU")
+  const shippingDetails = (price: number) => getActiveShippingRules()
     .map(rule => ({
       "@type": "OfferShippingDetails",
       "shippingRate": {
         "@type": "MonetaryAmount",
-        "value": (convertStorefrontCents(rule.shippingFlatCents, locale) / 100).toFixed(2),
+        "value": (convertStorefrontCents(italyShippingCost(rates, price, product.freeShipping), locale) / 100).toFixed(2),
         "currency": currency
       },
       "shippingDestination": {
@@ -319,8 +311,7 @@ async function ProductPage({
       }
     }));
 
-  const returnPolicies = Object.values(SHIPPING_RULES)
-    .filter(rule => rule.countryCode !== "EU")
+  const returnPolicies = getActiveShippingRules()
     .map(rule => {
       const isFree = rule.returnShippingFeeCents === 0;
       return {
@@ -345,7 +336,7 @@ async function ProductPage({
     const variantUrl = `${canonical}?v=${variant.id}`;
     const variantSku = makeInventorySku(product.id, variant.id, variant.sku);
     const variantImage = variantImageAbsolute(variant.imageSrc);
-    const availableQty = availabilityMap.get(variantSku) ?? 0;
+    const availableQty = availabilityMap?.[variantSku] ?? 0;
     const availability = availableQty > 0 ? "https://schema.org/InStock" : "https://schema.org/OutOfStock";
 
     const measurement = parseMeasurement(variant.label || "", variant.id || "");
@@ -368,14 +359,14 @@ async function ProductPage({
       "url": variantUrl,
       "image": variantImage,
       "itemCondition": "https://schema.org/NewCondition",
-      "availability": availability,
+      ...(availabilityMap ? { availability } : {}),
       "priceValidUntil": new Date(new Date().getFullYear() + 1, 11, 31).toISOString().split("T")[0],
       "seller": {
         "@type": "Organization",
         "name": SITE_NAME,
         "url": SITE_URL
       },
-      "shippingDetails": shippingDetails,
+      "shippingDetails": shippingDetails(variant.priceCents),
       "hasMerchantReturnPolicy": returnPolicies,
       ...measurementFields
     };
@@ -394,7 +385,7 @@ async function ProductPage({
     "@context": "https://schema.org",
     "@type": "Product",
     "name": translatedProduct.title,
-    "image": mainImageAbsolute,
+    "image": variantImageAbsolute(initialVariant?.imageSrc),
     "description": translatedProduct.description,
     "sku": product.id,
     "category": translatedProduct.category,
@@ -447,9 +438,11 @@ async function ProductPage({
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: JSON.stringify(breadcrumbJsonLd) }}
       />
-      <div className="mx-auto max-w-[1440px] px-6 py-12 lg:py-20">
+      <div className="mx-auto max-w-[1440px] px-4 py-3 sm:px-6 lg:py-7">
         {/* Griglia client */}
         <ProductDetailsClient 
+          key={product.id + ":" + initialVariant?.id}
+          initialVariantId={initialVariant?.id}
           product={translatedProduct} 
           relatedProducts={relatedProducts} 
           labels={labels}

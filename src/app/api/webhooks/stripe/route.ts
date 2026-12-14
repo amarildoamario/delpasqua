@@ -874,18 +874,12 @@ export async function POST(req: NextRequest) {
 
         if (order && order.status === "IN_ATTESA") {
           await prisma.$transaction(async (tx) => {
-            await releaseReserved(
-              tx,
-              {
-                orderId: order.id,
-                lines: order.items.map((it) => ({ sku: it.sku, qty: it.qty })),
-              }
-            );
-
-            await tx.order.update({
-              where: { id: order.id },
+            const changed = await tx.order.updateMany({
+              where: { id: order.id, status: "IN_ATTESA", paidAt: null },
               data: { status: "FALLITO" },
             });
+            if (!changed.count) return;
+            await releaseReserved(tx, { orderId: order.id, lines: order.items });
 
             await tx.orderEvent.create({
               data: {
@@ -927,18 +921,12 @@ export async function POST(req: NextRequest) {
 
         if (order) {
           await prisma.$transaction(async (tx) => {
-            await releaseReserved(
-              tx,
-              {
-                orderId: order.id,
-                lines: order.items.map((it) => ({ sku: it.sku, qty: it.qty })),
-              }
-            );
-
-            await tx.order.update({
-              where: { id: order.id },
+            const changed = await tx.order.updateMany({
+              where: { id: order.id, status: "IN_ATTESA", paidAt: null },
               data: { status: "SCADUTO" },
             });
+            if (!changed.count) return;
+            await releaseReserved(tx, { orderId: order.id, lines: order.items });
           });
         } else {
           // Check if it matches a TastingBooking!

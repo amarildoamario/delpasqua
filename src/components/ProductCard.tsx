@@ -1,15 +1,15 @@
 "use client"
 
 import { formatStorefrontPrice } from "@/lib/money";
+import { FavoriteButton } from "./shop/FavoriteButton"
 import ProductCardImage from "@/components/ProductCardImage"
-import { Heart, ShoppingCart } from "lucide-react"
+import { ShoppingCart } from "lucide-react"
 import { Link } from "@/i18n/routing"
 import { useCallback, useState } from "react"
 import { useLocale } from "next-intl"
 
 import ToggleMessage from "@/components/ui/ToggleMessage"
 import { useCart } from "@/context/CartContext"
-import { getOrCreateCartId } from "@/lib/analytics/cartId"
 import { track } from "@/lib/analytics/track"
 import { getLocalizedProductHref } from "@/lib/productSlugs"
 
@@ -63,8 +63,6 @@ const cardCopy = {
     details: "Vedi i dettagli",
     productImage: "Immagine Prodotto",
     addToCart: "Aggiungi al carrello",
-    favoriteAdd: "Aggiungi ai preferiti",
-    favoriteRemove: "Rimuovi dai preferiti",
     secondaryBadge: "100% ITALIANO",
   },
   en: {
@@ -85,8 +83,6 @@ const cardCopy = {
     details: "View details",
     productImage: "Product Image",
     addToCart: "Add to cart",
-    favoriteAdd: "Add to favorites",
-    favoriteRemove: "Remove from favorites",
     secondaryBadge: "100% ITALIAN",
   },
   de: {
@@ -107,8 +103,6 @@ const cardCopy = {
     details: "Details ansehen",
     productImage: "Produktbild",
     addToCart: "In den Warenkorb",
-    favoriteAdd: "Zu Favoriten hinzufuegen",
-    favoriteRemove: "Aus Favoriten entfernen",
     secondaryBadge: "100% ITALIENISCH",
   },
   nl: {
@@ -129,8 +123,6 @@ const cardCopy = {
     details: "Details bekijken",
     productImage: "Productafbeelding",
     addToCart: "Toevoegen aan winkelwagen",
-    favoriteAdd: "Toevoegen aan favorieten",
-    favoriteRemove: "Verwijderen uit favorieten",
     secondaryBadge: "100% ITALIAANS",
   },
   da: {
@@ -151,8 +143,6 @@ const cardCopy = {
     details: "Se detaljer",
     productImage: "Produktbillede",
     addToCart: "Tilfoej til kurv",
-    favoriteAdd: "Tilfoej til favoritter",
-    favoriteRemove: "Fjern fra favoritter",
     secondaryBadge: "100% ITALIENSK",
   },
   no: {
@@ -173,8 +163,6 @@ const cardCopy = {
     details: "Se detaljer",
     productImage: "Produktbilde",
     addToCart: "Legg i handlekurv",
-    favoriteAdd: "Legg til i favoritter",
-    favoriteRemove: "Fjern fra favoritter",
     secondaryBadge: "100% ITALIENSK",
   },
   es: {
@@ -195,8 +183,6 @@ const cardCopy = {
     details: "Ver detalles",
     productImage: "Imagen del producto",
     addToCart: "Añadir al carrito",
-    favoriteAdd: "Añadir a favoritos",
-    favoriteRemove: "Quitar de favoritos",
     secondaryBadge: "100% ITALIANO",
   },
   fr: {
@@ -217,8 +203,6 @@ const cardCopy = {
     details: "Voir les détails",
     productImage: "Image du produit",
     addToCart: "Ajouter au panier",
-    favoriteAdd: "Ajouter aux favoris",
-    favoriteRemove: "Retirer des favoris",
     secondaryBadge: "100% ITALIEN",
   },
   us: {
@@ -239,8 +223,6 @@ const cardCopy = {
     details: "View details",
     productImage: "Product Image",
     addToCart: "Add to cart",
-    favoriteAdd: "Add to favorites",
-    favoriteRemove: "Remove from favorites",
     secondaryBadge: "100% ITALIAN",
   },
 };
@@ -374,12 +356,11 @@ export default function ProductCard({
 
       track({
         type: "add_to_cart",
-        cartId: getOrCreateCartId(),
         productKey: product.id,
         variantKey: variantIdToAdd,
         data: {
           qty: result.addedQty,
-          selectionMethod: "direct",
+          source: "home", selectionMethod: "direct",
           unitPriceCents: typeof product.priceCents === "number" ? product.priceCents : null,
           slug: product.slug,
         },
@@ -465,7 +446,7 @@ function CardInner({
 }) {
   const locale = useLocale()
   const text = cardCopy[(locale as CardLocale)] ?? cardCopy.it
-  const [isFavorite, setIsFavorite] = useState(false)
+
 
   // Determine which image to show
   const currentImage = product.imageSrc
@@ -542,26 +523,7 @@ function CardInner({
           </div>
         </div>
 
-        {/* Favorite button */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.preventDefault()
-            e.stopPropagation()
-            setIsFavorite(!isFavorite)
-          }}
-          className="absolute bottom-2 right-2 z-20 shrink-0 focus:outline-none transition-transform active:scale-90 hover:scale-110 p-0.5 pointer-events-auto"
-          aria-label={isFavorite ? text.favoriteRemove : text.favoriteAdd}
-        >
-          <Heart
-            className={`h-4 w-4 transition-all duration-300 ${
-              isFavorite
-                ? "fill-[#d29b46] text-[#d29b46]"
-                : "text-[#b0a090] hover:text-[#d29b46]"
-            }`}
-            strokeWidth={1.5}
-          />
-        </button>
+        <FavoriteButton />
       </div>
 
       {/*

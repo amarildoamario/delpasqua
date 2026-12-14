@@ -1,14 +1,11 @@
 "use client";
 
 import { convertStorefrontCents, formatMoney, formatStorefrontPrice, storefrontCurrency } from "@/lib/money";
-import { SHIPPING_RULES } from "@/lib/shippingConfig";
 import {
   formatPricePerLiter,
   formatSavingsLabel,
-  formatUpToDiscountBadge,
   getVariantDiscountInfo,
   getVariantPricePerLiterCents,
-  summarizeProductVolumeOffer,
 } from "@/lib/variantPricing";
 
 import { isUniformProductImage, shouldContainProductImage } from "@/lib/productImageFit";
@@ -17,7 +14,7 @@ import Image from "next/image";
 import { useMemo, useState, useEffect, useRef } from "react";
 import { track } from "@/lib/analytics/track";
 import { motion, AnimatePresence } from "motion/react";
-import { useLocale } from "next-intl";
+import { useLocale, useTranslations } from "next-intl";
 import { useCart } from "@/context/CartContext";
 import {
   Minus,
@@ -36,12 +33,13 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 
-import { localizedPathnames, type Locale } from "@/i18n/pathnames";
-import ProductCard, { type ProductCardProduct } from "@/components/ProductCard";
+import type { Locale } from "@/i18n/pathnames";
+import { getPathname } from "@/i18n/routing";
+import { CommerceCard, ShippingNote, useCatalogStock } from "@/components/shop/CommerceCard";
 import type { ProductSpecData, SensoryIndicator, TechSpec, ProductDetailsLabels, ProductDetailsDetailLabels } from "./productDetailsData";
-import MobileListCard from "@/components/MobileListCard";
-import { makeInventorySku } from "@/lib/inventorySku";
-import { getLocalizedProductSlug } from "@/lib/productSlugs";
+import { getCleanSize, getLocalizedProductHref } from "@/lib/productSlugs";
+import { goToCassa } from "@/lib/client/goToCassa";
+import { translateCartCheckoutError } from "@/lib/cartI18n";
 
 type Specs = Record<string, string>;
 
@@ -89,11 +87,6 @@ type FormatNavItem = {
   label: string;
 };
 
-type FormatNavGroups = {
-  bottle: FormatNavItem[];
-  can: FormatNavItem[];
-};
-
 type GalleryImageItem = {
   src: string;
   alt: string;
@@ -102,79 +95,8 @@ type GalleryImageItem = {
   label: string;
 };
 
-const FORMAT_FAMILY_BY_PRODUCT_ID: Record<string, string> = {
-  evo: "evo",
-  "evo-latta": "evo",
-  "fruttato-leggero": "fruttato-leggero",
-  "fruttato-leggero-latta": "fruttato-leggero",
-  "fruttato-medio": "fruttato-medio",
-  "fruttato-medio-latta": "fruttato-medio",
-  "fruttato-intenso": "fruttato-intenso",
-  "fruttato-intenso-latta": "fruttato-intenso",
-};
-
-const FORMAT_NAV_GROUPS: Record<string, FormatNavGroups> = {
-  evo: {
-    bottle: [{ productId: "evo", variantId: "500ml", label: "500 ml" }],
-    can: [
-      { productId: "evo-latta", variantId: "750ml", label: "750 ml" },
-      { productId: "evo-latta", variantId: "1lt", label: "1 L" },
-      { productId: "evo-latta", variantId: "3lt", label: "3 L" },
-      { productId: "evo-latta", variantId: "5lt", label: "5 L" },
-    ],
-  },
-  "fruttato-leggero": {
-    bottle: [
-      { productId: "fruttato-leggero", variantId: "500ml", label: "500 ml" },
-      { productId: "fruttato-leggero", variantId: "750ml", label: "750 ml" },
-      { productId: "fruttato-leggero", variantId: "1lt", label: "1 L" },
-    ],
-    can: [
-      { productId: "fruttato-leggero-latta", variantId: "1lt", label: "1 L" },
-      { productId: "fruttato-leggero-latta", variantId: "3lt", label: "3 L" },
-      { productId: "fruttato-leggero-latta", variantId: "5lt", label: "5 L" },
-    ],
-  },
-  "fruttato-medio": {
-    bottle: [
-      { productId: "fruttato-medio", variantId: "500ml", label: "500 ml" },
-      { productId: "fruttato-medio", variantId: "750ml", label: "750 ml" },
-      { productId: "fruttato-medio", variantId: "1lt", label: "1 L" },
-    ],
-    can: [
-      { productId: "fruttato-medio-latta", variantId: "1lt", label: "1 L" },
-      { productId: "fruttato-medio-latta", variantId: "3lt", label: "3 L" },
-      { productId: "fruttato-medio-latta", variantId: "5lt", label: "5 L" },
-    ],
-  },
-  "fruttato-intenso": {
-    bottle: [
-      { productId: "fruttato-intenso", variantId: "500ml", label: "500 ml" },
-      { productId: "fruttato-intenso", variantId: "750ml", label: "750 ml" },
-      { productId: "fruttato-intenso", variantId: "1lt", label: "1 L" },
-    ],
-    can: [
-      { productId: "fruttato-intenso-latta", variantId: "1lt", label: "1 L" },
-      { productId: "fruttato-intenso-latta", variantId: "3lt", label: "3 L" },
-      { productId: "fruttato-intenso-latta", variantId: "5lt", label: "5 L" },
-    ],
-  },
-};
-
-function getFormatNavGroups(productId: string) {
-  const familyId = FORMAT_FAMILY_BY_PRODUCT_ID[productId];
-  return familyId ? FORMAT_NAV_GROUPS[familyId] : null;
-}
-
-function buildProductUrl(productId: string, locale: string, variantId?: string) {
-  // Builds the full URL for cross-product navigation.
-  // We use window.location.origin as base since router.push would double-add the locale prefix.
-  const supportedLocale = locale as Locale;
-  const localePrefix = supportedLocale === "it" ? "" : `/${supportedLocale}`;
-  const shopPath = localizedPathnames["/shop"]?.[supportedLocale] ?? "/shop";
-  const slug = getLocalizedProductSlug({ id: productId }, locale);
-  const base = `${localePrefix}${shopPath}/${slug}`;
-  return variantId ? `${base}?v=${variantId}` : base;
+function buildProductUrl(product: Product, locale: string) {
+  return getPathname({ locale: locale as Locale, href: getLocalizedProductHref(product, locale) });
 }
 
 export default function ProductDetailsClient({
@@ -195,30 +117,14 @@ export default function ProductDetailsClient({
   const locale = useLocale();
   const text = labels;
   const detailText = detailLabels;
-  const { add, lines, count: cartCount, catalog } = useCart();
+  const { add, lines, count: cartCount, catalog, getAvailableQty, stockFailed, refreshCatalogStock, shippingRule, promoApplied, countryCode } = useCart();
+  const t = useTranslations("Cart");
+  useCatalogStock();
 
   const allTranslatedProducts = useMemo(() => [product, ...relatedProducts], [product, relatedProducts]);
 
-  const findAvailableProduct = (prodId: string): Product | undefined =>
-    (catalog as Product[]).find((p) => p.id === prodId) ??
-    allTranslatedProducts.find((p) => p.id === prodId);
-
-  const getFormatNavItemVariant = (prodId: string, varId: string): ProductVariant | null => {
-    const prod = findAvailableProduct(prodId);
-    if (!prod) return null;
-    return prod.variants?.find((varItem) => String(varItem.id) === String(varId)) ?? null;
-  };
-
-  const getFormatNavItemPrice = (prodId: string, varId: string): number | null => {
-    const v = getFormatNavItemVariant(prodId, varId);
-    return v ? v.priceCents : null;
-  };
-
   const [currentProduct, setCurrentProduct] = useState<Product>(product);
 
-  useEffect(() => {
-    setCurrentProduct(product);
-  }, [product]);
 
   // Varianti e logica di selezione iniziale
   const variants = useMemo(() => (currentProduct.variants?.length ? currentProduct.variants : []), [currentProduct.variants]);
@@ -230,18 +136,20 @@ export default function ProductDetailsClient({
 
   const [selectedVariantId, setSelectedVariantId] = useState<string | undefined>(safeInitialVariantId);
   const explicitSelection = useRef<string | null>(null);
-  useEffect(() => {
-    const variantId = new URLSearchParams(window.location.search).get("v");
-    if (variantId && variants.some((v) => String(v.id) === String(variantId))) {
-      setSelectedVariantId(variantId);
-    }
-  }, [variants]);
 
   const selectedVariant = useMemo(() => {
     return variants.find((v) => String(v.id) === String(selectedVariantId)) ?? variants[0];
   }, [variants, selectedVariantId]);
 
-  const formatNavGroups = useMemo(() => getFormatNavGroups(currentProduct.id), [currentProduct.id]);
+  const formatNavGroups = useMemo(() => {
+    const family = currentProduct.id.replace(/-latta$/, "");
+    const bottle = allTranslatedProducts.find(p => p.id === family);
+    const can = allTranslatedProducts.find(p => p.id === family + "-latta");
+    const options = (p?: Product) => p?.variants.map(v => ({
+      productId: p.id, variantId: v.id, label: getCleanSize(v.id, locale) || v.label,
+    })) ?? [];
+    return can ? { bottle: options(bottle), can: options(can) } : null;
+  }, [allTranslatedProducts, currentProduct.id, locale]);
 
   function trackVariantSelection(productKey: string, variantKey: string) {
     const key = `${productKey}:${variantKey}`;
@@ -250,49 +158,19 @@ export default function ProductDetailsClient({
     track({ type: "select_variant", productKey, variantKey });
   }
 
-  function isFormatItemSelectable(item: FormatNavItem): boolean {
-    const targetProduct = allTranslatedProducts.find((p) => p.id === item.productId);
-    if (!targetProduct) return false;
-    return Boolean(targetProduct.variants?.some((v) => String(v.id) === String(item.variantId)));
-  }
-
   function handleFormatSelect(item: FormatNavItem) {
-    const targetProduct = allTranslatedProducts.find((p) => p.id === item.productId);
-
-    if (targetProduct) {
-      trackVariantSelection(item.productId, item.variantId);
-      setCurrentProduct(targetProduct);
-      setSelectedVariantId(item.variantId);
-      const newPath = buildProductUrl(item.productId, locale, item.variantId);
-      window.history.replaceState(null, "", newPath);
-    }
-  }
-
-  function handleVariantSelect(variant: ProductVariant) {
-    trackVariantSelection(currentProduct.id, variant.id);
-    setSelectedVariantId(variant.id);
-    // Sync image with this variant
-    if (variant.imageSrc) setActiveImage(variant.imageSrc);
-    // Sync URL query param
+    const target = allTranslatedProducts.find(p => p.id === item.productId);
+    if (!target || (target.id === currentProduct.id && item.variantId === selectedVariantId)) return;
+    trackVariantSelection(item.productId, item.variantId);
+    setCurrentProduct(target);
+    setSelectedVariantId(item.variantId);
+    setAdded(false);
     const url = new URL(window.location.href);
-    url.searchParams.set("v", variant.id);
-    window.history.replaceState(null, "", url.pathname + url.search);
+    url.pathname = buildProductUrl(target, locale);
+    url.searchParams.set("v", item.variantId);
+    window.history.replaceState(null, "", url);
   }
 
-  // Clicking a gallery image selects the matching variant (and product)
-  function handleImageClick(item: GalleryImageItem) {
-    const allTranslatedProducts = [product, ...relatedProducts];
-    const targetProduct = allTranslatedProducts.find((p) => p.id === item.productId);
-
-    if (targetProduct) {
-      trackVariantSelection(item.productId, item.variantId);
-      setCurrentProduct(targetProduct);
-      setSelectedVariantId(item.variantId);
-      setActiveImage(item.src);
-      const newPath = buildProductUrl(item.productId, locale, item.variantId);
-      window.history.replaceState(null, "", newPath);
-    }
-  }
 
   // Gestione Galleria Immagini
   const galleryItems = useMemo<GalleryImageItem[]>(() => {
@@ -359,15 +237,7 @@ export default function ProductDetailsClient({
 
   const galleryImages = useMemo(() => galleryItems.map((item) => item.src), [galleryItems]);
 
-  const [activeImage, setActiveImage] = useState(
-    selectedVariant?.imageSrc || (galleryImages.length > 0 ? galleryImages[0] : currentProduct.imageSrc)
-  );
-
-  // Quando cambia la variante, aggiorniamo l'immagine attiva
-  useEffect(() => {
-    const img = selectedVariant?.imageSrc || currentProduct.imageSrc;
-    if (img) setActiveImage(img);
-  }, [selectedVariant, currentProduct.imageSrc]);
+  const activeImage = selectedVariant?.imageSrc || currentProduct.imageSrc;
 
   // Gestione Quantità
   const [qty, setQty] = useState(1);
@@ -389,59 +259,6 @@ export default function ProductDetailsClient({
     }, { eurCents: 0, localCents: 0 });
   }, [lines, catalog, locale]);
 
-  // Controllo disponibilità in tempo reale
-  const [loadingAvail, setLoadingAvail] = useState(false);
-  const [availMap, setAvailMap] = useState<Record<string, number> | null>(null);
-
-  useEffect(() => {
-    let alive = true;
-    if (!currentProduct.id || variants.length === 0) {
-      setAvailMap({});
-      return;
-    }
-    const skuSet = new Set<string>(
-      variants.map((v) => makeInventorySku(currentProduct.id, v.id, v.sku))
-    );
-    if (formatNavGroups) {
-      for (const navItem of [...formatNavGroups.bottle, ...formatNavGroups.can]) {
-        const famProd = allTranslatedProducts.find((p) => p.id === navItem.productId);
-        const famVar = famProd?.variants?.find((v) => String(v.id) === String(navItem.variantId));
-        if (famProd && famVar) {
-          skuSet.add(makeInventorySku(famProd.id, famVar.id, famVar.sku));
-        }
-      }
-    }
-    const skus = Array.from(skuSet);
-    setLoadingAvail(true);
-
-    fetch(`/api/inventory/availability?skus=${encodeURIComponent(skus.join(","))}`, {
-      cache: "no-store",
-    })
-      .then(async (r) => {
-        const j = await r.json().catch(() => ({}));
-        return j?.availability ?? {};
-      })
-      .then((map) => {
-        if (!alive) return;
-        setAvailMap(map);
-      })
-      .catch(() => {
-        if (!alive) return;
-        setAvailMap({});
-      })
-      .finally(() => {
-        if (!alive) return;
-        setLoadingAvail(false);
-      });
-
-    return () => {
-      alive = false;
-    };
-  }, [currentProduct.id, variants, formatNavGroups, allTranslatedProducts]);
-
-  const selectedSku = selectedVariant
-    ? makeInventorySku(currentProduct.id, selectedVariant.id, selectedVariant.sku)
-    : "";
   const viewedVariant = useRef<string | null>(null);
   useEffect(() => {
     const key = `${currentProduct.id}:${selectedVariant.id}`;
@@ -452,9 +269,11 @@ export default function ProductDetailsClient({
       data: { unitPriceCents: selectedVariant.priceCents },
     });
   }, [currentProduct.id, selectedVariant.id, selectedVariant.priceCents]);
-  const availableStock = availMap ? availMap[selectedSku] ?? 0 : null;
-  const maxQty = availableStock == null ? 99 : Math.max(0, availableStock);
-  const isOutOfStock = availableStock != null && availableStock <= 0;
+  const availableStock = getAvailableQty(currentProduct.id, selectedVariant.id);
+  const inCart = lines.find(line => line.productId === currentProduct.id && line.variantId === selectedVariant.id)?.qty ?? 0;
+  const loadingAvail = availableStock === null;
+  const maxQty = Math.max(0, Math.min(99, availableStock ?? 0) - inCart);
+  const isOutOfStock = maxQty === 0;
 
   useEffect(() => {
     setQty((q) => {
@@ -475,7 +294,6 @@ export default function ProductDetailsClient({
     setErrorMessage("");
     const safeQty = Math.min(Math.max(1, qty), maxQty);
 
-    await new Promise((r) => setTimeout(r, 450));
 
     try {
       const result = await add(
@@ -496,7 +314,7 @@ export default function ProductDetailsClient({
       if (result.addedQty > 0) track({
         type: "add_to_cart", productKey: currentProduct.id, variantKey: selectedVariant.id,
         data: {
-          qty: result.addedQty, unitPriceCents: selectedVariant.priceCents,
+          source: "product", qty: result.addedQty, unitPriceCents: selectedVariant.priceCents,
           selectionMethod: explicitSelection.current === `${currentProduct.id}:${selectedVariant.id}` ? "explicit" : "default",
         },
       });
@@ -510,78 +328,34 @@ export default function ProductDetailsClient({
   };
 
   const handleDirectCheckout = async () => {
-    if (isOutOfStock || isAdding || checkoutLoading) return;
+    if (isAdding || checkoutLoading || !lines.length) return;
+    if (countryCode !== "IT") return setErrorMessage(t("commerce.italyOnly"));
     setCheckoutLoading(true);
     setErrorMessage("");
-
     try {
-      if (lines.length === 0) {
-        throw new Error(detailText.emptyCart);
-      }
-
-      // Track direct checkout event
-      try {
-        const { track } = await import("@/lib/analytics/track");
-        track({
-          type: "begin_checkout",
-          data: {
-            isTest: lines.every((line) => line.productId === "prodotto-test"),
-            itemsCount: lines.length,
-            totalCents: cartAmounts.eurCents,
-          },
-        });
-      } catch (trackError) {
-        console.error("Failed to track checkout:", trackError);
-      }
-
-      const idemKey = (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`)
-        .toString()
-        .slice(0, 200);
-
-      const orderBody = {
-        items: lines.map((item) => ({
-          productId: item.productId,
-          variantId: item.variantId,
-          qty: item.qty,
-        })),
-        locale,
-      };
-
-      const response = await fetch("/api/order", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": idemKey,
-        },
-        body: JSON.stringify(orderBody),
+      const promotionCode = promoApplied?.code;
+      const response = await fetch("/api/checkout/", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: lines, promotionCode, locale, countryCode }),
       });
-
-      if (!response.ok) {
-        const message = await response.text().catch(() => "");
-        throw new Error(message || "Checkout non disponibile");
-      }
-
-      const data = await response.json().catch(() => ({}));
-      const url = data?.checkoutUrl;
-
-      if (typeof url === "string" && url.startsWith("http")) {
-        window.location.href = url;
+      if (!response.ok) throw new Error();
+      const quote = await response.json();
+      if (!quote.payment || (promotionCode && !quote.promotionApplied)) {
+        setErrorMessage(t("errors.price_changed"));
         return;
       }
-
-      throw new Error(detailText.checkoutSessionError);
-    } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : null;
-      setErrorMessage(message || detailText.redirectError);
-    } finally {
-      setCheckoutLoading(false);
-    }
+      const { currency, totalCents } = quote.payment;
+      const result = await goToCassa(lines, { countryCode, promotionCode, totalCents: quote.totalCents,
+        expectedPayment: { currency, totalCents } });
+      if (!result.ok) setErrorMessage(translateCartCheckoutError(result.message, t));
+    } catch { setErrorMessage(t("errors.checkout_unavailable")); }
+    finally { setCheckoutLoading(false); }
   };
 
   // Prezzo calcolato
   const variantPriceCents = selectedVariant?.priceCents ?? variants[0]?.priceCents ?? 0;
   const totalPriceFormatted = formatMoney(convertStorefrontCents(variantPriceCents, locale) * qty, storefrontCurrency(locale), locale);
-  const cartTotalFormatted = formatMoney(cartAmounts.localCents, storefrontCurrency(locale), locale);
+
 
   // Lightbox Immagini Gallery
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
@@ -600,16 +374,6 @@ export default function ProductDetailsClient({
     setLightboxIndex((prev) => (prev - 1 + galleryImages.length) % galleryImages.length);
   };
 
-  // Formatta l'ID per mostrare formati puliti
-  const formatSizeLabel = (v: ProductVariant) => {
-    const raw = v.label ?? v.id;
-    return raw
-      .replace(/Bottiglia|Latta|Can/gi, "")
-      .replace("ml", " ml")
-      .replace("lt", " L")
-      .replace("L", " L")
-      .trim();
-  };
 
   // Dati statici personalizzati per gli oli principali
   const isEvo = currentProduct.id === "evo" || currentProduct.id === "evo-latta";
@@ -648,7 +412,7 @@ export default function ProductDetailsClient({
         ...(currentProduct.specs || {}),
         ...(selectedVariant?.specs || {}),
       };
-      
+
       const rows = Object.entries(mergedSpecs)
         .filter(([, v]) => v != null && String(v).trim().length > 0)
         .map(([k, v]) => ({ k, v: String(v) }));
@@ -682,7 +446,7 @@ export default function ProductDetailsClient({
             <p className="text-[#1a1a1a] text-[15px] font-normal leading-relaxed mb-8">
               {descriptionParagraph || detailText.defaultDescription}
             </p>
-            
+
             {/* Indicatori Sensoriali */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-6 py-6 border-y border-neutral-200 mb-8">
               {specsData.sensory.map((indicator: SensoryIndicator, idx: number) => (
@@ -726,7 +490,7 @@ export default function ProductDetailsClient({
             </div>
 
             {/* Informazioni di Raccolta e Cultivar */}
-            <div className="grid grid-cols-3 gap-6 pt-2">
+            <div className="grid grid-cols-2 gap-3 pt-2 sm:grid-cols-3 sm:gap-6 [overflow-wrap:anywhere]">
               {specsData.techSpecs.map((spec: TechSpec, idx: number) => (
                 <div key={idx}>
                   <div className="text-[11px] font-bold text-neutral-500 tracking-wider">
@@ -792,58 +556,8 @@ export default function ProductDetailsClient({
     }
   }, [activeTab, descriptionParagraph, currentProduct, selectedVariant, detailText, specsMap]);
 
-  const recommendations = useMemo<ProductCardProduct[]>(() => {
-    const mapProductToCard = (p: Product): ProductCardProduct => {
-      const cheapestVariant = p.variants?.reduce((min, cur) => (cur.priceCents < min.priceCents ? cur : min), p.variants[0]);
-      const priceCents = cheapestVariant ? cheapestVariant.priceCents : 1500;
-      const hasMultiple = (p.variants?.length ?? 0) > 1;
-
-      const priceCaptionCopy = {
-        it: { from: "A partire da", price: "Prezzo" },
-        en: { from: "From", price: "Price" },
-        de: { from: "Ab", price: "Preis" },
-        nl: { from: "Vanaf", price: "Prijs" },
-        da: { from: "Fra", price: "Pris" },
-        no: { from: "Fra", price: "Pris" },
-      };
-      const pCopy = priceCaptionCopy[locale as keyof typeof priceCaptionCopy] ?? priceCaptionCopy.it;
-
-      const volumeOffer = hasMultiple && p.variants ? summarizeProductVolumeOffer(p.variants) : null;
-      const singleDiscount = !hasMultiple && cheapestVariant
-        ? getVariantDiscountInfo(cheapestVariant.priceCents, cheapestVariant.compareAtPriceCents)
-        : null;
-
-      return {
-        id: p.id,
-        slug: p.slug,
-        title: hasMultiple ? p.title : (cheapestVariant?.title || p.title),
-        subtitle: p.subtitle ?? (cheapestVariant ? formatSizeLabel(cheapestVariant) : ""),
-        badge: p.badge,
-        merchBadge: p.merchBadge || null,
-        discountBadge: volumeOffer
-          ? formatUpToDiscountBadge(volumeOffer.maxDiscountPct, locale)
-          : singleDiscount
-            ? `-${singleDiscount.discountPct}%`
-            : null,
-        compareAtPriceCents: singleDiscount?.compareAtPriceCents,
-        imageSrc: cheapestVariant?.imageSrc ?? p.imageSrc ?? "",
-        imageAlt: cheapestVariant?.imageAlt ?? p.imageAlt ?? "",
-        priceLabel: formatStorefrontPrice(priceCents, locale),
-        priceCaption: hasMultiple ? pCopy.from : pCopy.price,
-        priceCents,
-        defaultVariantId: cheapestVariant?.id,
-        variantsCount: p.variants?.length ?? 1,
-        variantLabel: hasMultiple ? undefined : (p.variants?.[0]?.label || undefined),
-      };
-    };
-
-    if (isEvo) {
-      // Use real related products plus EVO latta as a recommendation
-      return relatedProducts.slice(0, 3).map(mapProductToCard);
-    }
-
-    return relatedProducts.slice(0, 4).map(mapProductToCard);
-  }, [isEvo, locale, relatedProducts]);
+  const recommendations = allTranslatedProducts.filter(p => p.id !== currentProduct.id && p.id !== "prodotto-test")
+    .slice(0, isEvo ? 3 : 4);
 
   // FAQ State
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(null);
@@ -853,13 +567,12 @@ export default function ProductDetailsClient({
   };
 
   const currentFaqs = text.faqs || [];
-  const hasConvertedPrices = storefrontCurrency(locale) !== "EUR";
-  const italyShippingThreshold = formatStorefrontPrice(SHIPPING_RULES.IT.freeShippingThresholdCents, locale);
-  const italyShippingFee = formatStorefrontPrice(SHIPPING_RULES.IT.shippingFlatCents, locale);
+  const italyShippingThreshold = formatStorefrontPrice(shippingRule.freeShippingThresholdCents, locale);
+  const italyShippingFee = formatStorefrontPrice(shippingRule.shippingFlatCents, locale);
 
   const shopLabel = detailText.shopLabel;
   const homePath = locale === "it" ? "/" : `/${locale}`;
-  const shopPath = locale === "it" ? "/shop" : `/${locale}/shop`;
+  const shopPath = getPathname({ locale: locale as Locale, href: "/shop" });
   const breadcrumbTitle = selectedVariant?.title
     ? selectedVariant.title
     : (selectedVariant?.label ? `${currentProduct.title} - ${selectedVariant.label}` : currentProduct.title);
@@ -869,21 +582,34 @@ export default function ProductDetailsClient({
   return (
     <>
       {/* Breadcrumb sottile reattivo */}
-      <nav className="mb-6 flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-[#8B7355] uppercase">
+      <nav className="mb-2 flex items-center gap-2 text-[10px] font-medium tracking-[0.2em] text-[#8B7355] uppercase">
         <Link href={homePath} className="hover:text-[#B5945B] transition-colors">Home</Link>
         <span className="text-[#D6D3D1]">/</span>
         <Link href={shopPath} className="hover:text-[#B5945B] transition-colors">{shopLabel}</Link>
         <span className="text-[#D6D3D1]">/</span>
-        <span className="text-neutral-900 font-bold">{breadcrumbTitle}</span>
+        <span className="truncate text-neutral-900 font-bold">{breadcrumbTitle}</span>
       </nav>
 
       {/* SEZIONE SUPERIORE: FOTO & ACQUISTO */}
-      <div className="grid items-start gap-8 lg:grid-cols-2 lg:gap-16">
-        
-        {/* COLONNA SINISTRA: GALLERIA IMMAGINI PREMIUM */}
-        <div className="flex flex-col">
+      <div className="grid min-w-0 items-start gap-2 lg:grid-cols-2 lg:gap-x-12 lg:gap-y-3">
+        <div className="lg:col-start-2">
+          {/* Categoria */}
+          <div className="hidden lg:flex items-center gap-2 mb-1.5">
+            <span className="text-[10px] font-bold tracking-[0.2em] text-[#B5945B] uppercase">
+              {categoryLabel}
+            </span>
+          </div>
+
+          <div>
+            <h1 className="font-serif text-balance text-2xl sm:text-3xl lg:text-4xl font-light leading-[1.1] tracking-tight text-[#0F0E0C]">
+              {(selectedVariant?.title || currentProduct.title).replace(/(\d) (ml|lt|L)$/i, "$1\u00a0$2")}
+              {selectedVariant?.label && !selectedVariant?.title ? ` - ${selectedVariant.label}` : ""}
+            </h1>
+          </div>
+        </div>
+        <div className="min-w-0 lg:col-start-1 lg:row-start-1 lg:row-span-2">
           {/* Visualizzatore Principale */}
-          <div className="relative overflow-hidden rounded-[5px] bg-[#FAF7F2] border border-[#E7DEC8] aspect-[4/5] shadow-[0_12px_40px_rgba(0,0,0,0.03)] group">
+          <div className="relative overflow-hidden rounded-[5px] bg-[#FAF7F2] border border-[#E7DEC8] h-44 sm:h-60 lg:h-auto lg:aspect-[4/5] shadow-[0_12px_40px_rgba(0,0,0,0.03)] group">
             {/* Badges in alto a sinistra/destra */}
             <div className="absolute left-4 right-4 top-4 z-10 flex items-center justify-between pointer-events-none select-none w-[calc(100%-32px)]">
               {(() => {
@@ -897,7 +623,7 @@ export default function ProductDetailsClient({
 
                 const rawDefaultBadge = defaultBadgesMap[currentProduct.id] !== undefined
                   ? defaultBadgesMap[currentProduct.id]
-                  : (currentProduct.badge || "CLASSICO");
+                  : (currentProduct.badge || "");
 
                 if (!rawDefaultBadge) return <div />;
 
@@ -920,7 +646,7 @@ export default function ProductDetailsClient({
                   IN_HOME: { it: "In home", en: "Featured", de: "Empfohlen", nl: "Aanbevolen", da: "Udvalgt", no: "Utvalgt" },
                 };
                 const translatedMerchBadge = MERCH_BADGES[upperMerch]
-                  ? (MERCH_BADGES[upperMerch][locale] ?? MERCH_BADGES[upperMerch].it)
+                  ? (MERCH_BADGES[upperMerch][locale] ?? MERCH_BADGES[upperMerch].en)
                   : rawMerchBadge;
 
                 return (
@@ -943,7 +669,7 @@ export default function ProductDetailsClient({
                 >
                   <Image
                     src={activeImage}
-                    alt={currentProduct.imageAlt || currentProduct.title}
+                    alt={breadcrumbTitle}
                     fill
                     className={`${isUniformProductImage(activeImage) || shouldContainProductImage(activeImage) ? "object-contain" : "object-cover"} ${shouldContainProductImage(activeImage) ? "p-6 sm:p-8" : ""} cursor-zoom-in transition-transform duration-500 group-hover:scale-[1.02]`}
                     sizes="(max-width: 1024px) 100vw, 50vw"
@@ -954,7 +680,7 @@ export default function ProductDetailsClient({
               ) : (
                 <div className="absolute inset-0 grid place-items-center">
                   <div className="text-center text-xs font-semibold text-neutral-400">
-                    Immagine non disponibile
+                    {currentProduct.title}
                   </div>
                 </div>
               )}
@@ -963,35 +689,35 @@ export default function ProductDetailsClient({
 
           {/* Miniature */}
           {galleryItems.length > 1 && (
-            <div className="flex flex-wrap gap-2.5 mt-4">
+            <div className="flex flex-wrap justify-center gap-1 mt-1 lg:gap-2 lg:mt-3">
               {galleryItems.map((item, idx) => {
                 const isActive = item.src === activeImage;
                 const thumbLabel = item.label
                   .replace(/Bottiglia|Latta|Can/gi, "")
                   .trim();
-                
+
                 return (
                   <motion.button
                     key={idx}
                     type="button"
                     whileHover={{ scale: 1.04 }}
                     whileTap={{ scale: 0.96 }}
-                    onClick={() => handleImageClick(item)}
-                    className="relative flex flex-col items-center gap-1 cursor-pointer group/thumb w-[72px]"
+                    onClick={() => handleFormatSelect(item)}
+                    className="relative flex flex-col items-center gap-1 cursor-pointer group/thumb w-10 lg:w-14"
                   >
                     <div className={`relative aspect-square w-full overflow-hidden rounded-[5px] bg-[#FAF7F2] border transition-all ${
                       isActive ? "border-2 border-[#B5945B] ring-1 ring-[#B5945B]/20" : "border-neutral-200 hover:border-neutral-400"
                     }`}>
                       <Image
                         src={item.src}
-                        alt={item.alt || `Miniatura ${idx + 1}`}
+                        alt={item.alt || `${idx + 1}`}
                         fill
                         className={`${isUniformProductImage(item.src) || shouldContainProductImage(item.src) ? "object-contain" : "object-cover"} ${shouldContainProductImage(item.src) ? "p-1.5" : ""} transition-transform duration-300 group-hover/thumb:scale-105`}
                         sizes="72px"
                       />
                     </div>
                     {thumbLabel && (
-                      <span className={`text-[9px] font-semibold tracking-wide text-center truncate w-full transition-colors ${
+                      <span className={`hidden lg:block text-[9px] font-semibold tracking-wide text-center truncate w-full transition-colors ${
                         isActive ? "text-[#B5945B] font-bold" : "text-neutral-500 group-hover/thumb:text-neutral-700"
                       }`}>
                         {thumbLabel}
@@ -1005,24 +731,7 @@ export default function ProductDetailsClient({
         </div>
 
         {/* COLONNA DESTRA: DETTAGLI PRODOTTO E ACQUISTO */}
-        <div className="flex flex-col">
-          {/* Categoria */}
-          <div className="flex items-center gap-2 mb-1.5">
-            <span className="text-[10px] font-bold tracking-[0.2em] text-[#B5945B] uppercase">
-              {categoryLabel}
-            </span>
-          </div>
-          
-          {/* Titolo Box (Spazio fissato su desktop per evitare lo shifting dei componenti sottostanti) */}
-          <div className="mt-3 md:h-[90px] md:min-h-[90px] md:max-h-[90px] lg:h-[110px] lg:min-h-[110px] lg:max-h-[110px] h-auto flex items-start mb-2 md:mb-0">
-            <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl font-light leading-[1.1] tracking-tight text-[#0F0E0C] line-clamp-2">
-              {selectedVariant?.title || currentProduct.title}
-              {selectedVariant?.label && !selectedVariant?.title ? ` - ${selectedVariant.label}` : ""}
-            </h1>
-          </div>
-
-
-
+        <div className="min-w-0 lg:col-start-2">
           {/* Prezzo e Informazioni Fiscali */}
           {(() => {
             const selectedDiscount = getVariantDiscountInfo(variantPriceCents, selectedVariant?.compareAtPriceCents);
@@ -1031,9 +740,9 @@ export default function ProductDetailsClient({
               : null;
 
             return (
-              <div className="mt-4 flex flex-col gap-1">
+              <div className="mt-1 flex flex-col gap-1">
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <span className="font-sans text-3xl sm:text-4xl font-extrabold text-[#0A0A0A] tracking-tight">
+                  <span className="font-sans text-2xl sm:text-3xl font-extrabold text-[#0A0A0A] tracking-tight">
                     {formatStorefrontPrice(variantPriceCents, locale)}
                   </span>
                   {selectedDiscount && (
@@ -1044,7 +753,7 @@ export default function ProductDetailsClient({
                       <span className="inline-flex items-center self-center rounded-[5px] bg-[#9E3B2E] px-3 py-1 text-sm sm:text-base font-extrabold tracking-wide text-white shadow-xs">
                         -{selectedDiscount.discountPct}%
                       </span>
-                      <span className="text-sm sm:text-base font-extrabold tracking-tight text-[#9E3B2E]">
+                      <span className="hidden sm:inline text-base font-extrabold tracking-tight text-[#9E3B2E]">
                         {formatSavingsLabel(selectedDiscount.savingsCents, locale)}
                       </span>
                     </>
@@ -1052,15 +761,15 @@ export default function ProductDetailsClient({
                 </div>
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="font-bold uppercase tracking-[0.15em] text-[#8B7355]">
-                    {formatSizeLabel(selectedVariant)}
+                    {selectedVariant.label}
                   </span>
                   {selectedPerLiterCents != null && (
                     <span className={`font-bold ${selectedDiscount ? "text-[#9E3B2E]" : "text-neutral-700"}`}>
                       · {formatPricePerLiter(selectedPerLiterCents, locale)}
                     </span>
                   )}
-                  <span className="text-[10px] text-neutral-400 tracking-wider">
-                    | IVA inclusa
+                  <span className="text-[11px] text-neutral-600 tracking-wide">
+                    | {t("commerce.vat")}
                   </span>
                 </div>
               </div>
@@ -1068,396 +777,33 @@ export default function ProductDetailsClient({
           })()}
 
 
-          {/* Descrizione Breve */}
-          <div className="relative mt-4 md:h-[90px] md:min-h-[90px] md:max-h-[90px] h-auto shrink-0 grow-0">
-            <div className="h-full w-full overflow-y-auto no-scrollbar text-[14.5px] leading-relaxed text-[#1C1C1C] font-normal pb-4">
-              {descriptionParagraph}
-            </div>
-            {/* Sfumatura premium sfocata per indicare altro testo scorribile */}
-            <div className="absolute bottom-0 left-0 right-0 h-4 bg-gradient-to-t from-[#FAF7F2] to-transparent pointer-events-none md:block hidden" />
+          <p className="mt-2 text-sm leading-snug text-[#51493e]">{descriptionParagraph}</p>
+          <div className="mt-3 space-y-2">
+            {([["bottle", formatNavGroups ? text.bottleFormat : text.format,
+                formatNavGroups?.bottle ?? variants.map(v => ({ productId: currentProduct.id, variantId: v.id, label: getCleanSize(v.id, locale) || v.label }))],
+              ["can", text.canFormat, formatNavGroups?.can ?? []]] as const).map(([group, label, items]) =>
+              items.length > 0 && (
+                <div role="group" aria-label={label} key={group} className="flex items-center gap-2">
+                  <span className="w-[28%] shrink-0 text-xs font-semibold text-[#695c50] [overflow-wrap:anywhere]">{label}</span>
+                  <div className="flex flex-1 flex-wrap gap-1">
+                    {items.map(item => {
+                      const active = item.productId === currentProduct.id && item.variantId === selectedVariantId;
+                      return (
+                        <button key={item.variantId} type="button" aria-pressed={active} disabled={isAdding}
+                          onClick={() => handleFormatSelect(item)}
+                          className={`min-h-10 min-w-12 flex-1 whitespace-nowrap rounded-[5px] border px-1 text-xs font-semibold transition-colors ${active
+                            ? "border-[#244333] bg-[#244333] text-white" : "border-[#d7cbbb] bg-white hover:border-[#8B7355]"}`}>
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )
+            )}
           </div>
 
-          {/* Griglia dei 4 Badges Chiave */}
-          {isEvo && (
-            <div className="grid grid-cols-4 gap-2 py-4 px-2 border border-[#E7DEC8] bg-[#FAF6EE] rounded-[5px] my-5 text-center shadow-[0_4px_20px_rgba(0,0,0,0.02)]">
-              <div className="flex flex-col items-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#121212]/5 text-neutral-900 shrink-0">
-                  {ItalyIcon}
-                </div>
-                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">100% Italiano</span>
-                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">Origine garantita</span>
-              </div>
-
-              <div className="flex flex-col items-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-900/5 text-[#B5945B] shrink-0">
-                  <Droplets className="h-5 w-5" />
-                </div>
-                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">Estratto a freddo</span>
-                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">Massima qualità</span>
-              </div>
-
-              <div className="flex flex-col items-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-900/5 text-[#B5945B] shrink-0">
-                  <Leaf className="h-5 w-5" />
-                </div>
-                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">Raccolta precoce</span>
-                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">Gusto intenso</span>
-              </div>
-
-              <div className="flex flex-col items-center">
-                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-900/5 text-[#B5945B] shrink-0">
-                  <Warehouse className="h-5 w-5" />
-                </div>
-                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">Frantoio di famiglia</span>
-                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">Dal 1954</span>
-              </div>
-            </div>
-          )}
-
-          {/* Formati navigabili */}
-          {formatNavGroups ? (
-            <>
-              {/* Desktop version */}
-              <div className="hidden md:block mt-3 space-y-4 rounded-[6px] border border-neutral-200/80 bg-[#FAF7F2] p-4 sm:p-5">
-                {([
-                  ["bottle", text.bottleFormat, formatNavGroups.bottle],
-                  ["can", text.canFormat, formatNavGroups.can],
-                ] as const).map(([groupId, label, items]) => (
-                  <div key={groupId}>
-                    <label className="mb-2.5 block text-[11px] font-bold tracking-[0.18em] text-neutral-500 uppercase">
-                      {label}
-                    </label>
-                    <div className="flex flex-wrap gap-3 sm:gap-3.5">
-                      {items.map((item) => {
-                        const isSelectable = isFormatItemSelectable(item);
-                        const isSelected =
-                          isSelectable && item.productId === currentProduct.id && String(item.variantId) === String(selectedVariantId);
-                        const itemVariant = isSelectable ? getFormatNavItemVariant(item.productId, item.variantId) : null;
-                        const itemDiscount = itemVariant
-                          ? getVariantDiscountInfo(itemVariant.priceCents, itemVariant.compareAtPriceCents)
-                          : null;
-                        const itemPerLiter = itemVariant
-                          ? getVariantPricePerLiterCents(itemVariant.priceCents, itemVariant.id, itemVariant.label)
-                          : null;
-
-                        return (
-                          <button
-                            key={`${item.productId}:${item.variantId}`}
-                            type="button"
-                            disabled={!isSelectable}
-                            aria-disabled={!isSelectable}
-                            onClick={() => {
-                              if (isSelectable) handleFormatSelect(item);
-                            }}
-                            className={`inline-flex min-w-[116px] sm:min-w-[126px] shrink-0 flex-col items-center justify-center rounded-[6px] border px-4 py-3 text-center transition-all ${
-                              !isSelectable
-                                ? "bg-neutral-100/80 border-neutral-200/70 text-neutral-400 opacity-50 cursor-not-allowed select-none"
-                                : isSelected
-                                  ? "bg-[#F4ECE1] border-2 border-[#B5945B] text-[#121212] shadow-[0_4px_14px_rgba(181,148,91,0.22)] cursor-pointer"
-                                  : itemDiscount
-                                    ? "bg-white border-[#E4C2B5] text-neutral-900 hover:border-[#9E3B2E] hover:bg-[#FDF6F3] cursor-pointer"
-                                    : "bg-white border-neutral-200 text-neutral-800 hover:border-[#B5945B] hover:bg-neutral-50/50 cursor-pointer"
-                            }`}
-                          >
-                            <span className="inline-flex items-center gap-2 text-[15px] font-bold leading-tight text-[#121212]">
-                              <span>{item.label}</span>
-                              {itemDiscount && (
-                                <span className="rounded-[4px] bg-[#9E3B2E] px-2 py-0.5 text-[11px] font-extrabold leading-none text-white">
-                                  -{itemDiscount.discountPct}%
-                                </span>
-                              )}
-                            </span>
-                            {itemPerLiter != null && (
-                              <span
-                                className={`mt-1.5 text-xs font-bold leading-none ${
-                                  itemDiscount
-                                    ? "text-[#9E3B2E]"
-                                    : isSelected
-                                      ? "text-[#6E5A3E]"
-                                      : "text-neutral-400"
-                                }`}
-                              >
-                                {formatPricePerLiter(itemPerLiter, locale)}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Mobile premium version */}
-              <div className="md:hidden space-y-4 mt-2">
-                {([
-                  ["bottle", text.bottleFormat, formatNavGroups.bottle],
-                  ["can", text.canFormat, formatNavGroups.can],
-                ] as const).map(([groupId, label, items]) => (
-                  <div key={groupId} className="space-y-2">
-                    <div className="flex items-center gap-2">
-                      <span className="h-px w-3 bg-[#8B7355]/60" />
-                      <span className="text-[10px] font-bold tracking-[0.18em] text-[#8B7355] uppercase">
-                        {label}
-                      </span>
-                    </div>
-                    <div className="space-y-2">
-                      {items.map((item) => {
-                        const isSelectable = isFormatItemSelectable(item);
-                        const isSelected =
-                          isSelectable && item.productId === currentProduct.id && String(item.variantId) === String(selectedVariantId);
-
-                        const priceCents = isSelectable ? getFormatNavItemPrice(item.productId, item.variantId) : null;
-                        const formattedPrice = priceCents ? formatStorefrontPrice(priceCents, locale) : "—";
-
-                        const prod = findAvailableProduct(item.productId);
-                        const variant = prod?.variants?.find((v) => String(v.id) === String(item.variantId));
-                        const itemSku = variant ? makeInventorySku(item.productId, variant.id, variant.sku) : '';
-                        const isVarOut = isSelectable && availMap && itemSku && itemSku in availMap
-                          ? availMap[itemSku] <= 0
-                          : false;
-                        const isDisabled = !isSelectable || isVarOut;
-
-                        const itemDiscount = variant
-                          ? getVariantDiscountInfo(variant.priceCents, variant.compareAtPriceCents)
-                          : null;
-                        const itemPerLiter = variant
-                          ? getVariantPricePerLiterCents(variant.priceCents, variant.id, variant.label)
-                          : null;
-
-                        return (
-                          <button
-                            key={`${item.productId}:${item.variantId}`}
-                            type="button"
-                            disabled={isDisabled}
-                            aria-disabled={isDisabled}
-                            onClick={() => {
-                              if (!isDisabled) handleFormatSelect(item);
-                            }}
-                            className={`w-full flex items-center justify-between p-4 border rounded-[6px] text-left transition-all relative overflow-hidden ${
-                              isDisabled
-                                ? "opacity-45 cursor-not-allowed border-neutral-200/70 bg-neutral-100/60 select-none"
-                                : isSelected
-                                  ? "border-[#121212] bg-[#FFFDF9] shadow-sm cursor-pointer"
-                                  : itemDiscount
-                                    ? "border-[#E4C2B5] bg-[#FFFDFB] hover:border-[#9E3B2E] cursor-pointer"
-                                    : "border-neutral-200 bg-white hover:border-neutral-300 cursor-pointer"
-                            }`}
-                          >
-                            {isSelected && (
-                              <div className="absolute left-0 top-0 bottom-0 w-1.5 bg-[#B5945B]" />
-                            )}
-                            <div className="flex items-center gap-3">
-                              <div className={`h-4.5 w-4.5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                                isSelected ? "border-[#B5945B] bg-white" : "border-neutral-300 bg-white"
-                              }`}>
-                                {isSelected && (
-                                  <div className="h-2.5 w-2.5 rounded-full bg-[#B5945B]" />
-                                )}
-                              </div>
-                              <div className="flex flex-col">
-                                <span className={`inline-flex items-center gap-1.5 text-[15px] font-bold tracking-wide ${!isSelectable ? "text-neutral-400" : "text-[#121212]"}`}>
-                                  <span>{item.label}</span>
-                                  {itemDiscount && (
-                                    <span className="rounded-[4px] bg-[#9E3B2E] px-1.5 py-0.5 text-[10px] font-extrabold text-white leading-none">
-                                      -{itemDiscount.discountPct}%
-                                    </span>
-                                  )}
-                                </span>
-                                {isVarOut ? (
-                                  <span className="text-[10px] text-red-500 font-bold uppercase mt-0.5">
-                                    {text.outOfStock}
-                                  </span>
-                                ) : (
-                                  <span className="text-[11px] font-medium mt-0.5 flex items-center gap-1.5">
-                                    <span className="text-neutral-400">
-                                      {groupId === "bottle" ? detailText.glassBottle : detailText.metalTin}
-                                    </span>
-                                    {itemPerLiter != null && (
-                                      <span className={itemDiscount ? "font-bold text-[#9E3B2E]" : "text-neutral-500"}>
-                                        · {formatPricePerLiter(itemPerLiter, locale)}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                            <div className="text-right flex flex-col items-end">
-                              {itemDiscount && (
-                                <span className="text-xs text-neutral-400 line-through leading-tight">
-                                  {formatStorefrontPrice(itemDiscount.compareAtPriceCents, locale)}
-                                </span>
-                              )}
-                              <span className={`text-base font-extrabold leading-tight ${!isSelectable ? "text-neutral-400" : isSelected ? "text-[#121212]" : "text-neutral-900"}`}>
-                                {formattedPrice}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </>
-          ) : variants.length > 1 ? (
-            <>
-              {/* Desktop version */}
-              <div className="hidden md:block mt-2">
-                <label className="mb-2 block text-[10px] font-bold tracking-[0.2em] text-neutral-500 uppercase">
-                  {text.format}
-                </label>
-
-                <div className="grid grid-cols-3 gap-3">
-                  {variants.map((v) => {
-                    const isSelected = String(v.id) === String(selectedVariantId);
-                    const isVarOut = availMap
-                      ? (availMap[makeInventorySku(currentProduct.id, v.id, v.sku)] ?? 0) <= 0
-                      : false;
-
-                    return (
-                      <button
-                        key={v.id}
-                        disabled={isVarOut}
-                        onClick={() => handleVariantSelect(v)}
-                        className={`flex flex-col items-center justify-center py-3.5 border rounded-[5px] transition-all cursor-pointer ${
-                          isVarOut 
-                            ? "opacity-35 cursor-not-allowed border-neutral-100 bg-neutral-50"
-                            : isSelected
-                              ? "bg-[#F4ECE1] border-2 border-[#B5945B] text-[#121212] shadow-[0_3px_12px_rgba(181,148,91,0.2)]"
-                              : "bg-white border-neutral-200 text-neutral-800 hover:border-[#B5945B] hover:text-[#121212] hover:bg-neutral-50/50 hover:scale-[1.01]"
-                        }`}
-                      >
-                        <span className="text-sm font-semibold tracking-wide">
-                          {formatSizeLabel(v)}
-                        </span>
-                        <span className={`text-[11px] mt-0.5 ${isSelected ? "text-[#6E5A3E] font-semibold" : "text-neutral-400"}`}>
-                          {formatStorefrontPrice(v.priceCents, locale)}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Mobile premium version */}
-              <div className="md:hidden mt-2 space-y-2">
-                <label className="mb-3 block text-[10px] font-bold tracking-[0.25em] text-[#8B7355] uppercase">
-                  {text.format}
-                </label>
-                
-                {variants.map((v) => {
-                  const isSelected = String(v.id) === String(selectedVariantId);
-                  const isVarOut = availMap
-                    ? (availMap[makeInventorySku(currentProduct.id, v.id, v.sku)] ?? 0) <= 0
-                    : false;
-
-                  return (
-                    <button
-                      key={v.id}
-                      disabled={isVarOut}
-                      onClick={() => handleVariantSelect(v)}
-                      className={`w-full flex items-center justify-between p-3.5 border rounded-[5px] transition-all text-left relative overflow-hidden cursor-pointer ${
-                        isVarOut
-                          ? "opacity-45 cursor-not-allowed border-neutral-100 bg-neutral-50/50"
-                          : isSelected
-                          ? "border-[#B5945B] bg-[#121212]/[0.02] shadow-sm"
-                          : "border-neutral-200 bg-white hover:border-neutral-300"
-                      }`}
-                    >
-                      {isSelected && (
-                        <div className="absolute left-0 top-0 bottom-0 w-1 bg-[#B5945B]" />
-                      )}
-                      
-                      <div className="flex items-center gap-3">
-                        <div className={`h-4.5 w-4.5 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
-                          isSelected ? "border-[#B5945B] bg-white" : "border-neutral-300 bg-white"
-                        }`}>
-                          {isSelected && (
-                            <div className="h-2.5 w-2.5 rounded-full bg-[#B5945B]" />
-                          )}
-                        </div>
-                        <div className="flex flex-col">
-                          <span className="text-sm font-semibold tracking-wide text-[#121212]">
-                            {formatSizeLabel(v)}
-                          </span>
-                          {isVarOut ? (
-                            <span className="text-[10px] text-red-500 font-bold uppercase mt-0.5">
-                              {text.outOfStock}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-neutral-400 font-medium mt-0.5">
-                              {v.label ? v.label : (locale === "it" ? "Formato standard" : "Standard size")}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="text-right">
-                        <span className={`text-base font-extrabold tracking-tight ${isSelected ? "text-[#B5945B]" : "text-neutral-900"}`}>
-                          {formatStorefrontPrice(v.priceCents, locale)}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </>
-          ) : null}
-
-          {/* Quantità */}
-          {/* Desktop Version */}
-          <div className="hidden md:flex mt-6 flex-col">
-            <div className="mb-2 flex items-center justify-between">
-              <label className="text-[10px] font-bold tracking-[0.2em] text-neutral-400 uppercase">
-                {text.quantity}
-              </label>
-              
-              {/* Indicatore stock in tempo reale */}
-              <div className="flex items-center gap-1.5">
-                <span className={`h-1.5 w-1.5 rounded-full ${
-                  loadingAvail 
-                    ? "bg-neutral-300 animate-pulse" 
-                    : isOutOfStock 
-                      ? "bg-red-500" 
-                      : "bg-[#B5945B]"
-                }`} />
-                <span className="text-[10px] font-semibold text-neutral-500">
-                  {loadingAvail 
-                    ? text.checking 
-                    : isOutOfStock 
-                      ? text.outOfStock 
-                      : maxQty < 15 
-                        ? text.maxLimit.replace("{max}", String(maxQty)) 
-                        : text.available
-                  }
-                </span>
-              </div>
-            </div>
-
-            <div className="inline-flex items-center border border-neutral-200 bg-white rounded-[5px] w-fit overflow-hidden self-start">
-              <button
-                onClick={() => setQty((q) => Math.max(1, q - 1))}
-                disabled={qty <= 1 || isOutOfStock}
-                className="flex h-11 w-11 items-center justify-center text-neutral-400 transition-colors hover:text-neutral-900 disabled:opacity-20 cursor-pointer"
-              >
-                <Minus className="h-4 w-4" />
-              </button>
-              <span className="w-12 text-center text-sm font-semibold tabular-nums text-neutral-800">
-                {qty}
-              </span>
-              <button
-                onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
-                disabled={qty >= maxQty || isOutOfStock}
-                className="flex h-11 w-11 items-center justify-center text-neutral-400 transition-colors hover:text-neutral-900 disabled:opacity-20 cursor-pointer"
-              >
-                <Plus className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-
-          {/* Mobile Premium Quantity Selector */}
-          <div className="md:hidden mt-4 p-4 border border-[#E7DEC8] rounded-[5px] bg-[#FAF6EE] flex items-center justify-between shadow-sm">
+          <div className="my-3 p-2 border border-[#E7DEC8] rounded-[5px] bg-[#FAF6EE] flex items-center justify-between shadow-sm">
             <div className="flex flex-col">
               <span className="text-xs font-bold uppercase tracking-[0.15em] text-[#8B7355]">
                 {text.quantity}
@@ -1472,7 +818,7 @@ export default function ProductDetailsClient({
                 }`} />
                 <span className="text-[10px] font-semibold text-neutral-500 leading-none">
                   {loadingAvail 
-                    ? text.checking 
+                    ? stockFailed ? <button type="button" className="underline" onClick={() => void refreshCatalogStock()}>{t("commerce.again")}</button> : text.checking
                     : isOutOfStock 
                       ? text.outOfStock 
                       : maxQty < 15 
@@ -1488,7 +834,7 @@ export default function ProductDetailsClient({
                 onClick={() => setQty((q) => Math.max(1, q - 1))}
                 disabled={qty <= 1 || isOutOfStock}
                 className="flex h-11 w-11 items-center justify-center text-neutral-500 transition-colors hover:text-neutral-900 disabled:opacity-20 cursor-pointer"
-                aria-label="Diminuisci quantità"
+                aria-label={"− " + text.quantity}
               >
                 <Minus className="h-4 w-4" />
               </button>
@@ -1499,14 +845,13 @@ export default function ProductDetailsClient({
                 onClick={() => setQty((q) => Math.min(maxQty, q + 1))}
                 disabled={qty >= maxQty || isOutOfStock}
                 className="flex h-11 w-11 items-center justify-center text-neutral-500 transition-colors hover:text-neutral-900 disabled:opacity-20 cursor-pointer"
-                aria-label="Aumenta quantità"
+                aria-label={"+ " + text.quantity}
               >
                 <Plus className="h-4 w-4" />
               </button>
             </div>
           </div>
 
-          <div className="my-6 h-px bg-neutral-100" />
 
           {/* Error Message */}
           {errorMessage && (
@@ -1522,7 +867,7 @@ export default function ProductDetailsClient({
               whileHover={!isOutOfStock && !isAdding ? { scale: 1.01 } : {}}
               whileTap={!isOutOfStock && !isAdding ? { scale: 0.99 } : {}}
               onClick={handleAddToCart}
-              data-testid="add-to-cart"
+              data-testid="add-to-cart" data-product={currentProduct.id} data-variant={selectedVariant.id}
               disabled={isOutOfStock || isAdding}
               className={`flex items-center justify-center gap-2.5 w-full py-4 text-xs font-bold tracking-[0.15em] rounded-[5px] border border-[#B5945B]/60 transition-all cursor-pointer ${
                 isOutOfStock
@@ -1540,7 +885,7 @@ export default function ProductDetailsClient({
               ) : (
                 <>
                   <ShoppingCart className="h-4 w-4" />
-                  {isOutOfStock ? text.outOfStock : `${text.addToCart} • ${totalPriceFormatted}`}
+                  {loadingAvail ? text.checking : isOutOfStock ? (availableStock ? t("commerce.limit") : text.outOfStock) : `${text.addToCart} • ${totalPriceFormatted}`}
                 </>
               )}
             </motion.button>
@@ -1559,24 +904,61 @@ export default function ProductDetailsClient({
                     {detailText.redirecting}
                   </>
                 ) : (
-                  `${text.goToCheckout} • ${cartTotalFormatted}`
+                  `${text.goToCheckout}`
                 )}
               </motion.button>
             ) : null}
           </div>
 
-          {/* Promo Spedizione */}
-          <div className="mt-4 flex items-center justify-center gap-2 text-[10px] text-neutral-500">
-            <Truck className="h-3.5 w-3.5 text-neutral-400" />
-            <span>{hasConvertedPrices ? text.shippingPromo.replace("{threshold}", italyShippingThreshold) : text.shippingPromo}</span>
+          <div className="mt-3 flex items-center justify-center gap-2 text-xs text-neutral-700" aria-live="polite">
+            <Truck className="size-4 shrink-0" />
+            <ShippingNote productId={currentProduct.id} cents={variantPriceCents} qty={qty} />
           </div>
+          <p className="mt-2 text-center text-xs text-[#695c50]">{t("commerce.direct")}</p>
+          {/* EVO */}
+          {isEvo && (
+            <div className="grid grid-cols-4 gap-2 py-4 px-2 border border-[#E7DEC8] bg-[#FAF6EE] rounded-[5px] my-5 text-center shadow-[0_4px_20px_rgba(0,0,0,0.02)]">
+              <div className="flex flex-col items-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-[#121212]/5 text-neutral-900 shrink-0">
+                  {ItalyIcon}
+                </div>
+                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">{t("commerce.italian")}</span>
+                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">{t("commerce.origin")}</span>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-900/5 text-[#B5945B] shrink-0">
+                  <Droplets className="h-5 w-5" />
+                </div>
+                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">{t("commerce.cold")}</span>
+                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">{t("commerce.quality")}</span>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-900/5 text-[#B5945B] shrink-0">
+                  <Leaf className="h-5 w-5" />
+                </div>
+                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">{t("commerce.early")}</span>
+                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">{t("commerce.taste")}</span>
+              </div>
+
+              <div className="flex flex-col items-center">
+                <div className="flex h-10 w-10 items-center justify-center rounded-full bg-neutral-900/5 text-[#B5945B] shrink-0">
+                  <Warehouse className="h-5 w-5" />
+                </div>
+                <span className="text-[10px] font-bold text-[#121212] tracking-wide mt-2">{t("commerce.family")}</span>
+                <span className="text-[9px] text-neutral-500 mt-0.5 leading-none">{t("commerce.since")}</span>
+              </div>
+            </div>
+          )}
+
         </div>
 
       </div>
 
       {/* SEZIONE INFERIORE: SCHEDE DETTAGLIATE & FILOSOFIA */}
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-12 py-16 border-t border-neutral-200 mt-20 items-start">
-        
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-12 py-16 border-t border-neutral-200 mt-8 items-start">
+
         {/* Tab + Contenuto Wrapper per unione a cartella su mobile */}
         <div className="lg:col-span-3 grid grid-cols-1 lg:grid-cols-3 gap-0 lg:gap-12 w-full">
           {/* Schede informative */}
@@ -1605,7 +987,7 @@ export default function ProductDetailsClient({
 
               return tabs.map((tab) => {
                 const isActive = activeTab === tab.id;
-                
+
                 return (
                   <button
                     key={tab.id}
@@ -1634,7 +1016,7 @@ export default function ProductDetailsClient({
                activeTab === "specifiche" ? (currentProduct.specsTitle || detailText.specifications) :
                activeTab}
             </h3>
-            
+
             <div className="animate-in fade-in duration-300">
               {currentTabContent}
             </div>
@@ -1654,16 +1036,16 @@ export default function ProductDetailsClient({
             />
             {/* Gradiente nero */}
             <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-transparent -z-10 rounded-[5px]" />
-            
+
             <span className="text-[9px] font-bold tracking-[0.25em] text-[#E0D8C8]">
               {text.philosophylabel}
             </span>
-            
+
             <div className="mt-auto">
               <h4 className="font-serif text-xl font-light leading-tight mb-5">
                 {text.philosophyTitle}
               </h4>
-              
+
               <Link 
                 href={`/${locale}/produzione`}
                 className="inline-flex items-center gap-1.5 text-[10px] font-bold tracking-wider text-white hover:text-[#E0D8C8] group transition-colors uppercase"
@@ -1682,60 +1064,10 @@ export default function ProductDetailsClient({
         <h2 className="text-center font-serif text-2xl lg:text-3xl font-light text-neutral-900 tracking-tight mb-8">
           {text.relatedTitle}
         </h2>
-        
-        {/* Mobile View: list layout cards */}
-        <div className="sm:hidden flex flex-col gap-4 mt-8">
-          {recommendations.map((item) => (
-            <MobileListCard
-              key={item.id}
-              product={item}
-              locale={locale}
-              copy={{
-                from: detailText.fromLabel,
-                price: detailText.priceLabel,
-              }}
-              onClick={() => {
-                try {
-                  import("@/lib/analytics/track").then(({ track }) => {
-                    track({
-                      type: "product_click",
-                      productKey: item.id,
-                      variantKey: item.defaultVariantId ?? null,
-                      data: { slug: item.slug },
-                    });
-                  });
-                } catch (e) {
-                  console.error(e);
-                }
-              }}
-            />
-          ))}
-        </div>
 
-        {/* Desktop View: grid layout cards */}
-        <div className="hidden sm:grid auto-rows-fr grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 mt-8">
-          {recommendations.map((item) => (
-            <div key={item.id} className="flex h-full">
-              <ProductCard
-                product={item}
-                onClick={() => {
-                  try {
-                    import("@/lib/analytics/track").then(({ track }) => {
-                      track({
-                        type: "product_click",
-                        productKey: item.id,
-                        variantKey: item.defaultVariantId ?? null,
-                        data: { slug: item.slug },
-                      });
-                    });
-                  } catch (e) {
-                    console.error(e);
-                  }
-                }}
-              />
-            </div>
-          ))}
-        </div>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            {recommendations.map(item => <CommerceCard key={item.id} productId={item.id} source="related" />)}
+          </div>
       </div>
 
       {/* SEZIONE FAQ (DOMANDE FREQUENTI) - IMPORTANT FOR SEO */}
@@ -1744,11 +1076,11 @@ export default function ProductDetailsClient({
           <h2 className="text-center font-serif text-2xl lg:text-3xl font-light text-neutral-900 tracking-tight mb-10">
             {text.faqTitle}
           </h2>
-          
+
           <div className="mx-auto max-w-3xl space-y-4">
             {currentFaqs.map((faq: { q: string; a: string }, idx: number) => {
               const isOpen = openFaqIndex === idx;
-              
+
               return (
                 <div 
                   key={idx} 
@@ -1765,10 +1097,10 @@ export default function ProductDetailsClient({
                       }`}
                     />
                   </button>
-                  
+
                   {isOpen && (
                     <div className="p-5 pt-0 border-t border-neutral-100 text-sm leading-relaxed text-neutral-600 font-light bg-neutral-50/20 animate-in fade-in slide-in-from-top-1 duration-200">
-                      {hasConvertedPrices ? faq.a.replace("{threshold}", italyShippingThreshold).replace("{fee}", italyShippingFee) : faq.a}
+                      {faq.a.replace("{threshold}", italyShippingThreshold).replace("{fee}", italyShippingFee)}
                     </div>
                   )}
                 </div>
@@ -1791,7 +1123,7 @@ export default function ProductDetailsClient({
           >
             <X className="h-6 w-6" />
           </button>
-          
+
           {/* Bottone Precedente */}
           <button 
             onClick={(e) => { e.stopPropagation(); prevLightboxImage(); }}

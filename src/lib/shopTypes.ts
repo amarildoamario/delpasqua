@@ -3,7 +3,7 @@
 export type ProductVariant = {
   id: string;
   label: string;
-  priceCents: number; // IVA ESCLUSA
+  priceCents: number;
   compareAtPriceCents?: number;
 
   // ✅ aggiunti (sono presenti nel products.json)
@@ -31,6 +31,7 @@ export type Product = {
   isPublished?: boolean;
   isPurchasable?: boolean;
   isTestProduct?: boolean;
+  freeShipping?: boolean;
   homeVariantId?: string;
 };
 

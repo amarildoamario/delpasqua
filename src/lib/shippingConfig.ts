@@ -150,3 +150,18 @@ export function getActiveShippingRules(): ShippingRule[] {
 export function getSupportedCountries(): string[] {
   return [...ACTIVE_MARKET_COUNTRY_CODES];
 }
+
+export type ItalyRates = Pick<ShippingRule, "shippingFlatCents" | "freeShippingThresholdCents">;
+
+export function italyShippingRule(settings: ItalyRates): ItalyRates {
+  return {
+    shippingFlatCents: settings.shippingFlatCents > 0 ? settings.shippingFlatCents : SHIPPING_RULES.IT.shippingFlatCents,
+    freeShippingThresholdCents: settings.freeShippingThresholdCents > 0
+      ? settings.freeShippingThresholdCents : SHIPPING_RULES.IT.freeShippingThresholdCents,
+  };
+}
+
+// The threshold is exclusive and uses merchandise prices before order coupons.
+export function italyShippingCost(rates: ItalyRates, subtotalCents: number, waived = false) {
+  return waived || subtotalCents > rates.freeShippingThresholdCents ? 0 : rates.shippingFlatCents;
+}

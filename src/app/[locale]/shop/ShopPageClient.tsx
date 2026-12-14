@@ -1,25 +1,14 @@
 "use client";
-import type { ShopCopy, ShopHeaderCopy, SelectionCard } from "./shopData";
+import type { ShopHeaderCopy, SelectionCard } from "./shopData";
 
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
-import ProductCard, { ProductCardProduct } from "@/components/ProductCard";
-import MobileListCard from "@/components/MobileListCard";
+import { CommerceCard, useCatalogStock } from "@/components/shop/CommerceCard";
+import { useCart } from "@/context/CartContext";
 import { track } from "@/lib/analytics/track";
 import Footer from "@/components/Footer";
 import { useTranslations, useLocale } from "next-intl";
 import { Link } from "@/i18n/routing";
-import { translateVariantLabel, translateVariantTitle, getCleanSize } from "@/lib/productSlugs";
 import { formatStorefrontPrice } from "@/lib/money";
-import { SHIPPING_RULES } from "@/lib/shippingConfig";
-import {
-  formatUpToDiscountBadge,
-  getVariantDiscountInfo,
-  summarizeProductVolumeOffer,
-} from "@/lib/variantPricing";
-
-const hasTranslation = (t: { has?: (key: string) => boolean }, key: string) =>
-  typeof t.has === "function" && t.has(key);
-
 
 type ApiProduct = {
   id: string;
@@ -27,29 +16,11 @@ type ApiProduct = {
   title: string;
   subtitle?: string | null;
   badge?: string | null;
-  merchBadge?: string | null;
-  imageSrc?: string | null;
-  imageAlt?: string | null;
-  variants?: {
-    id?: string;
-    label?: string | null;
-    priceCents: number;
-    compareAtPriceCents?: number;
-    imageSrc?: string | null;
-    imageAlt?: string | null;
-    title?: string | null;
-  }[] | null;
+  variants: { id: string; priceCents: number }[];
   category?: string | null;
 };
 
 type ShopFilterId = "all" | "evo" | "fruttato" | "latte" | "aromatico" | "vino" | "box";
-
-type ShopProduct = ProductCardProduct & {
-  cardKey: string;
-  category?: string;
-  filterTags: ShopFilterId[];
-  formatsList?: string;
-};
 
 
 function normalizeFilterText(value: string | null | undefined) {
@@ -103,7 +74,6 @@ function isApiProduct(x: unknown): x is ApiProduct {
 
 export default function ShopPageClient({
   initialProducts,
-  copy,
   hCopy,
   viewModeLabel,
   categoriesCopy,
@@ -111,7 +81,6 @@ export default function ShopPageClient({
   selectionsCards,
 }: {
   initialProducts: ApiProduct[];
-  copy: ShopCopy;
   hCopy: ShopHeaderCopy;
   viewModeLabel: { list: string; grid: string };
   categoriesCopy: Record<string, string>;
@@ -119,7 +88,9 @@ export default function ShopPageClient({
   selectionsCards: SelectionCard[];
 }) {
   const t = useTranslations("ShopPage");
-  const tp = useTranslations("Products");
+  const commerce = useTranslations("Cart.commerce");
+  useCatalogStock();
+  const { shippingRule } = useCart();
   const locale = useLocale();
 
   const CATEGORIES = useMemo(() => [
@@ -149,109 +120,11 @@ export default function ShopPageClient({
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const products = useMemo<ShopProduct[]>(() => {
-    const data: ApiProduct[] = initialProducts.filter(isApiProduct);
-
-    return data.map((p): ShopProduct => {
-      const title = locale === "it" ? p.title : (tp(`${p.id}.title`) || p.title);
-      const subtitle = locale === "it" ? (p.subtitle || "") : (tp(`${p.id}.subtitle`) || p.subtitle || "");
-      const badge = locale === "it" ? (p.badge || "") : (tp(`${p.id}.badge`) || p.badge || "");
-      const merchBadge = p.merchBadge || null;
-      const filterTags = inferFilterTags(p);
-      const rawVariants = (p.variants ?? []).filter(
-        (variant): variant is NonNullable<ApiProduct["variants"]>[number] & { id: string } =>
-          typeof variant?.id === "string" && variant.id.length > 0
-      );
-
-      const variants = rawVariants.map((v) => {
-        const label =
-          locale === "it"
-            ? (v.label || "")
-            : hasTranslation(tp, `${p.id}.variants.${v.id}`)
-            ? tp(`${p.id}.variants.${v.id}`)
-            : translateVariantLabel(v.id, v.label || "", locale);
-        const variantTitle =
-          locale === "it"
-            ? (v.title || "")
-            : translateVariantTitle(v.id, v.title || "", title, locale);
-        return {
-          ...v,
-          label,
-          title: variantTitle,
-        };
-      });
-
-      if (variants.length === 0) {
-        return {
-          cardKey: `${p.id}::default`,
-          id: p.id,
-          slug: p.slug,
-          title,
-          subtitle,
-          badge,
-          merchBadge,
-          imageSrc: p.imageSrc ?? "",
-          imageAlt: p.imageAlt ?? "",
-          priceLabel: "",
-          priceCaption: copy.price,
-          priceCents: undefined,
-          defaultVariantId: undefined,
-          variantLabel: undefined,
-          category: p.category ?? "all",
-          filterTags,
-          variantsCount: 1,
-          formatsList: undefined,
-        };
-      }
-
-      const hasMultiple = variants.length > 1;
-      const sortedVariants = [...variants].sort((a, b) => a.priceCents - b.priceCents);
-      const cheapestVariant = sortedVariants[0];
-
-      const cardTitle = hasMultiple ? title : (cheapestVariant.title || title);
-
-      const priceLabel = formatStorefrontPrice(cheapestVariant.priceCents, locale);
-
-      const formatLabels = sortedVariants
-        .map(v => getCleanSize(v.id, locale))
-        .filter(Boolean)
-        .join(" • ");
-
-      const volumeOffer = hasMultiple ? summarizeProductVolumeOffer(sortedVariants) : null;
-      const singleDiscount = !hasMultiple
-        ? getVariantDiscountInfo(cheapestVariant.priceCents, cheapestVariant.compareAtPriceCents)
-        : null;
-
-      const discountBadge = volumeOffer
-        ? formatUpToDiscountBadge(volumeOffer.maxDiscountPct, locale)
-        : singleDiscount
-          ? `-${singleDiscount.discountPct}%`
-          : null;
-
-      return {
-        cardKey: `${p.id}::multiple`,
-        id: p.id,
-        slug: p.slug,
-        title: cardTitle,
-        subtitle,
-        badge,
-        merchBadge,
-        discountBadge,
-        compareAtPriceCents: singleDiscount?.compareAtPriceCents,
-        imageSrc: cheapestVariant.imageSrc ?? p.imageSrc ?? "",
-        imageAlt: cheapestVariant.imageAlt ?? p.imageAlt ?? "",
-        priceLabel,
-        priceCaption: hasMultiple ? copy.from : copy.price,
-        priceCents: cheapestVariant.priceCents,
-        defaultVariantId: cheapestVariant.id,
-        variantLabel: hasMultiple ? undefined : (variants[0].label || undefined),
-        category: p.category ?? "all",
-        filterTags,
-        variantsCount: variants.length,
-        formatsList: formatLabels.toUpperCase(),
-      };
-    });
-  }, [copy, initialProducts, locale, tp]);
+  const products = useMemo(() => initialProducts.filter(isApiProduct).flatMap(p => {
+    const variant = p.variants?.filter(v => v.id).sort((a,b) => a.priceCents - b.priceCents)[0];
+    return variant ? [{ id: p.id, slug: p.slug, filterTags: inferFilterTags(p),
+      priceCents: variant.priceCents, defaultVariantId: variant.id }] : [];
+  }), [initialProducts]);
 
   const filteredProducts = useMemo(() => {
     let list = activeCategory === "all"
@@ -305,15 +178,6 @@ export default function ShopPageClient({
     });
   }, [products, CATEGORIES]);
 
-  const handleProductClick = useCallback((product: ProductCardProduct) => {
-    track({
-      type: "product_click",
-      productKey: product.id,
-      variantKey: product.defaultVariantId ?? null,
-      data: { slug: product.slug },
-    });
-  }, []);
-
   const sortOptions = [
     { value: "popular" as const, label: hCopy.sortPopular },
     { value: "price-asc" as const, label: hCopy.sortPriceAsc },
@@ -325,60 +189,60 @@ export default function ShopPageClient({
   return (
     <>
       <section className="min-h-screen bg-[#fdfaf7]">
-        <div className="mx-auto max-w-[1440px] px-3.5 sm:px-6 py-8 sm:py-12 lg:py-16">
-          <nav className="mb-8 flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-[#8B7355] uppercase">
+        <div className="mx-auto max-w-[1440px] px-3.5 sm:px-6 py-3 sm:py-6 lg:py-8">
+          <nav className="mb-2 flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-[#8B7355] uppercase">
             <Link href="/" className="hover:text-[#3D5A3D] transition-colors">Home</Link>
             <span className="text-[#D6D3D1]">/</span>
             <span className="text-[#57534E]">{t("header.label") || "Shop"}</span>
           </nav>
 
-          <div className="grid gap-8 lg:grid-cols-12 lg:items-end border-b border-[#e8dfd5] pb-10 mb-10">
+          <div className="grid min-w-0 gap-3 lg:grid-cols-12 lg:items-end border-b border-[#e8dfd5] pb-3 mb-3">
             <div className="lg:col-span-7">
-              <div className="inline-flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-[#8a7258] uppercase">
+              <div className="hidden sm:inline-flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-[#8a7258] uppercase">
                 <span className="h-px w-6 bg-[#8a7258]" />
                 {t("header.label") || "Shop"}
               </div>
-              <h1 className="mt-4 font-serif text-4xl font-light leading-[1.1] tracking-tight text-[#1f1a17] lg:text-5xl">
+              <h1 className="mt-1 font-serif text-3xl font-light leading-[1.1] tracking-tight text-[#1f1a17] lg:text-5xl">
                 {hCopy.title}
               </h1>
-              <p className="mt-4 text-sm leading-relaxed text-[#5f554c] lg:text-base">
+              <p className="mt-1 text-[13px] leading-snug text-[#5f554c] lg:text-base">
                 {hCopy.sub1}
                 <br />
                 {hCopy.sub2}
               </p>
             </div>
 
-            <div className="lg:col-span-5 flex flex-row flex-nowrap items-center gap-2 sm:gap-4 lg:gap-8 justify-between lg:justify-end">
+            <div className="min-w-0 lg:col-span-5 grid grid-cols-3 sm:flex sm:flex-row items-center gap-2 sm:gap-4 lg:gap-8 justify-between lg:justify-end">
               <div className="flex items-center gap-2 sm:gap-3">
-                <IconOlive className="h-6 w-6 xs:h-7 xs:w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9 shrink-0 text-[#8B7355]" />
+                <IconOlive className="hidden sm:block h-6 w-6 xs:h-7 xs:w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9 shrink-0 text-[#8B7355]" />
                 <div>
                   <div className="text-[9px] xs:text-[10px] sm:text-[11px] font-bold tracking-wider text-[#1f1a17] uppercase">{hCopy.badge1_title}</div>
-                  <div className="text-[8px] xs:text-[9px] sm:text-[10px] text-[#8a7258] mt-0.5 whitespace-nowrap">{hCopy.badge1_sub}</div>
+                  <div className="text-[8px] xs:text-[9px] sm:text-[10px] text-[#8a7258] mt-0.5">{hCopy.badge1_sub}</div>
                 </div>
               </div>
-              <div className="h-6 sm:h-8 w-px bg-[#d7cbbb]/60 self-center" />
+              <div className="hidden sm:block h-6 sm:h-8 w-px bg-[#d7cbbb]/60 self-center" />
 
               <div className="flex items-center gap-2 sm:gap-3">
-                <IconFormats className="h-6 w-6 xs:h-7 xs:w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9 shrink-0 text-[#8B7355]" />
+                <IconFormats className="hidden sm:block h-6 w-6 xs:h-7 xs:w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9 shrink-0 text-[#8B7355]" />
                 <div>
                   <div className="text-[9px] xs:text-[10px] sm:text-[11px] font-bold tracking-wider text-[#1f1a17] uppercase">{hCopy.badge2_title}</div>
-                  <div className="text-[8px] xs:text-[9px] sm:text-[10px] text-[#8a7258] mt-0.5 whitespace-nowrap">{hCopy.badge2_sub}</div>
+                  <div className="text-[8px] xs:text-[9px] sm:text-[10px] text-[#8a7258] mt-0.5">{hCopy.badge2_sub}</div>
                 </div>
               </div>
-              <div className="h-6 sm:h-8 w-px bg-[#d7cbbb]/60 self-center" />
+              <div className="hidden sm:block h-6 sm:h-8 w-px bg-[#d7cbbb]/60 self-center" />
 
               <div className="flex items-center gap-2 sm:gap-3">
-                <IconGift className="h-6 w-6 xs:h-7 xs:w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9 shrink-0 text-[#8B7355]" />
+                <IconGift className="hidden sm:block h-6 w-6 xs:h-7 xs:w-7 sm:h-8 sm:w-8 lg:h-9 lg:w-9 shrink-0 text-[#8B7355]" />
                 <div>
                   <div className="text-[9px] xs:text-[10px] sm:text-[11px] font-bold tracking-wider text-[#1f1a17] uppercase">{hCopy.badge3_title}</div>
-                  <div className="text-[8px] xs:text-[9px] sm:text-[10px] text-[#8a7258] mt-0.5 whitespace-nowrap">{hCopy.badge3_sub}</div>
+                  <div className="text-[8px] xs:text-[9px] sm:text-[10px] text-[#8a7258] mt-0.5">{hCopy.badge3_sub}</div>
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="-mx-3.5 flex gap-2 overflow-x-auto px-3.5 py-2 -my-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:px-0 sm:py-0 sm:my-0 [&::-webkit-scrollbar]:hidden">
+          <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <div className="-mx-3.5 flex gap-2 overflow-x-auto px-3.5 py-2 -my-1 [scrollbar-width:none] sm:mx-0 sm:flex-wrap sm:overflow-visible sm:min-w-0 sm:px-0 sm:py-0 sm:my-0 [&::-webkit-scrollbar]:hidden">
               {CATEGORIES.map((cat) => (
                 <FilterPill
                   key={cat.id}
@@ -393,7 +257,7 @@ export default function ShopPageClient({
             <div ref={sortRef} className="relative z-30 w-full sm:w-auto sm:min-w-[220px]">
               <button
                 onClick={() => setIsSortOpen(!isSortOpen)}
-                className="relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[5px] border border-[#d7cbbb] bg-[linear-gradient(180deg,#fffaf4_0%,#ffffff_58%,#f8f2ea_100%)] px-4 py-2.5 text-[11px] font-bold uppercase tracking-[0.16em] text-[#4f463d] shadow-[0_10px_24px_rgba(31,26,23,0.07),inset_0_1px_0_rgba(255,255,255,0.9)] transition-all duration-200 before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-white/90 hover:-translate-y-0.5 hover:border-[#8b7355]/60 hover:text-[#132c1c] hover:shadow-[0_14px_30px_rgba(31,26,23,0.1),inset_0_1px_0_rgba(255,255,255,0.95)] active:translate-y-0"
+                className="relative flex w-full items-center justify-between gap-3 overflow-hidden rounded-[5px] border border-[#d7cbbb] bg-[linear-gradient(180deg,#fffaf4_0%,#ffffff_58%,#f8f2ea_100%)] px-3 py-2 text-[11px] font-bold uppercase tracking-[0.16em] text-[#4f463d] shadow-[0_10px_24px_rgba(31,26,23,0.07),inset_0_1px_0_rgba(255,255,255,0.9)] transition-all duration-200 before:absolute before:inset-x-3 before:top-0 before:h-px before:bg-white/90 hover:-translate-y-0.5 hover:border-[#8b7355]/60 hover:text-[#132c1c] hover:shadow-[0_14px_30px_rgba(31,26,23,0.1),inset_0_1px_0_rgba(255,255,255,0.95)] active:translate-y-0"
               >
                 <span className="truncate">{hCopy.sortLabel}: {currentSortText}</span>
                 <IconChevronDown className={`h-3 w-3 text-[#8a7258] transition-transform duration-200 ${isSortOpen ? "rotate-180" : ""}`} />
@@ -421,73 +285,39 @@ export default function ShopPageClient({
           </div>
 
           {/* Toggle visualizzazione solo su mobile */}
-          <div className="sm:hidden flex items-center justify-between border-b border-neutral-200/60 pb-3 mt-6">
+          <div className="sm:hidden flex items-center justify-between border-b border-neutral-200/60 pb-1 mt-2">
             <div className="text-[11px] font-bold tracking-wider text-[#1f1a17] uppercase">
               {viewModeLabel[viewMode]}
             </div>
             <div className="border border-neutral-200 bg-white p-0.5 rounded-[5px] flex items-center shadow-sm">
               <button
-                onClick={() => setViewMode("grid")}
+                aria-label={viewModeLabel.grid} aria-pressed={viewMode === "grid"} onClick={() => setViewMode("grid")}
                 className={`p-1.5 rounded-[3px] transition ${
                   viewMode === "grid"
                     ? "bg-[#1f1a17] text-white"
                     : "bg-white text-neutral-400 hover:text-neutral-600"
                 }`}
-                aria-label="Grid View"
               >
                 <IconGrid className="h-3.5 w-3.5" />
               </button>
               <button
-                onClick={() => setViewMode("list")}
+                aria-label={viewModeLabel.list} aria-pressed={viewMode === "list"} onClick={() => setViewMode("list")}
                 className={`p-1.5 rounded-[3px] transition ${
                   viewMode === "list"
                     ? "bg-[#1f1a17] text-white"
                     : "bg-white text-neutral-400 hover:text-neutral-600"
                 }`}
-                aria-label="List View"
               >
                 <IconList className="h-3.5 w-3.5" />
               </button>
             </div>
           </div>
 
-          {/* Griglia Mobile (List o Grid) */}
-          <div className="sm:hidden mt-5 flex flex-col gap-4">
-            {viewMode === "list" ? (
-              filteredProducts.map((product) => (
-                <MobileListCard
-                  key={product.cardKey}
-                  product={product}
-                  onClick={() => handleProductClick(product)}
-                  locale={locale}
-                  copy={copy}
-                />
-              ))
-            ) : (
-              <div className="grid gap-5 grid-cols-1">
-                {filteredProducts.map((product) => (
-                  <ProductCard
-                    key={product.cardKey}
-                    product={product}
-                    onClick={() => handleProductClick(product)}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Griglia Desktop/Tablet (Sempre Grid) */}
-          <div className="hidden sm:grid mt-12 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 auto-rows-fr">
-            {filteredProducts.map((product) => (
-              <div key={product.cardKey} className="flex h-full">
-                <ProductCard
-                  product={product}
-                  onClick={() => handleProductClick(product)}
-                />
-              </div>
-            ))}
-          </div>
-
+        <div className="mt-3 grid gap-4 sm:mt-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {filteredProducts.map(product => (
+            <CommerceCard key={product.id} productId={product.id} source="shop" list={viewMode === "list"} />
+          ))}
+        </div>
           {filteredProducts.length === 0 && (
             <div className="mt-16 text-center">
               <p className="text-[#5f554c]">{t("empty.text")}</p>
@@ -556,7 +386,7 @@ export default function ShopPageClient({
           <div className="mt-16 flex flex-col items-center justify-center gap-4 text-center">
             <div className="inline-flex items-center gap-2 rounded-full border border-[#d7cbbb] bg-white/72 px-4 py-2 text-xs font-medium text-[#5f554c] shadow-sm shadow-[#1f1a17]/5">
               <IconTruck className="h-4 w-4" />
-              {t("info.shipping", { amount: formatStorefrontPrice(SHIPPING_RULES.IT.freeShippingThresholdCents, locale) })}
+              {commerce("shipping", { fee: formatStorefrontPrice(shippingRule.shippingFlatCents, locale), threshold: formatStorefrontPrice(shippingRule.freeShippingThresholdCents, locale) })}
             </div>
             <p className="text-xs text-[#8a7258]">
               {t("info.notes")}
@@ -582,7 +412,7 @@ function FilterPill({
   return (
     <button
       onClick={onClick}
-      className={`relative isolate shrink-0 overflow-hidden rounded-[5px] border px-4 py-2.5 text-[11px] font-bold uppercase tracking-[0.16em] transition-all duration-200 before:absolute before:inset-x-2 before:top-0 before:h-px before:transition-colors after:absolute after:bottom-0 after:left-1/2 after:h-[2px] after:w-0 after:-translate-x-1/2 after:bg-[#b68a3a] after:transition-all after:duration-200 ${active
+      className={`relative isolate shrink-0 overflow-hidden rounded-[5px] border px-3 py-2 text-[11px] font-bold uppercase tracking-[0.16em] transition-all duration-200 before:absolute before:inset-x-2 before:top-0 before:h-px before:transition-colors after:absolute after:bottom-0 after:left-1/2 after:h-[2px] after:w-0 after:-translate-x-1/2 after:bg-[#b68a3a] after:transition-all after:duration-200 ${active
         ? "border-[#132c1c] bg-[linear-gradient(180deg,#173823_0%,#132c1c_100%)] text-white shadow-[0_12px_24px_rgba(19,44,28,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] before:bg-white/25 after:w-8"
         : "border-[#d7cbbb] bg-[linear-gradient(180deg,#ffffff_0%,#fffaf4_100%)] text-[#5f554c] shadow-[0_7px_18px_rgba(31,26,23,0.045),inset_0_1px_0_rgba(255,255,255,0.9)] before:bg-white/80 hover:-translate-y-0.5 hover:border-[#8b7355]/60 hover:text-[#132c1c] hover:shadow-[0_12px_26px_rgba(31,26,23,0.08),inset_0_1px_0_rgba(255,255,255,0.95)] hover:after:w-6 active:translate-y-0"
         }`}

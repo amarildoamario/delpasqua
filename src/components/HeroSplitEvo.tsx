@@ -117,7 +117,7 @@ export default function HeroSplitEvo({ initialProducts = [] }: { initialProducts
 
               <div className="mt-7 flex flex-wrap items-center justify-center gap-4">
                 <Link
-                  href={getLocalizedProductHref(evo, locale) as never}
+                  href={{ ...getLocalizedProductHref(evo, locale), query: { v: effectiveId } }}
                   className="inline-flex h-11 items-center justify-center rounded-full bg-zinc-900 px-6 text-sm tracking-[0.10em] text-white hover:bg-zinc-800"
                 >
                   {t("buy_btn")}

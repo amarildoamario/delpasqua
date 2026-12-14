@@ -22,3 +22,7 @@ export function parseCartSnapshot(value: unknown): SnapshotLine[] | null {
   }
   return lines;
 }
+
+export function isCartSource(value: unknown) {
+  return typeof value === "string" && ["landing", "shop", "product", "related", "home", "cart"].includes(value);
+}

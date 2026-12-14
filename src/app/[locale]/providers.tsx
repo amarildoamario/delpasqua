@@ -9,12 +9,14 @@ import type { Product } from "@/lib/shopTypes";
 export function Providers({
   children,
   initialCatalog = [],
+  shippingRule,
 }: {
   children: React.ReactNode;
+  shippingRule: import("@/lib/shippingConfig").ItalyRates;
   initialCatalog?: Product[] | unknown[];
 }) {
   return (
-    <CartProvider initialCatalog={initialCatalog}>
+    <CartProvider shippingRule={shippingRule} initialCatalog={initialCatalog}>
       <GlobalCartToast />
       {children}
     </CartProvider>

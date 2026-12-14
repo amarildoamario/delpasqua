@@ -57,7 +57,7 @@ export default function CartButton({
       : "bg-zinc-900 text-white";
 
   return (
-    <div className={mobileOnly ? "md:hidden" : ""}>
+    <div className={mobileOnly ? "xl:hidden" : ""}>
       <div className="relative">
         <button
           type="button"

@@ -1,12 +1,8 @@
-import { formatStorefrontPrice } from "@/lib/money";
 import { setRequestLocale } from 'next-intl/server';
 import { locales, type Locale } from "@/i18n/pathnames";
-import { readPublicCatalog } from "@/lib/server/catalog";
 import Olio5LitriClient, { type LandingPageContent } from "./Olio5LitriClient";
 import { pageMetadata } from "@/lib/seo";
-import { getTranslations } from "next-intl/server";
 import { olio5LitriTranslations } from "./olio5LitriTranslations";
-import { getLocalizedProductSlug, translateVariantTitle } from "@/lib/productSlugs";
 
 const pageContent: Record<Exclude<Locale, "us">, LandingPageContent> = {
   ...olio5LitriTranslations,
@@ -221,39 +217,7 @@ async function Olio5LitriPage({ params }: { params: Promise<{ locale: string }> 
   const displayLocale = (activeLocale === "us" ? "en" : activeLocale);
   const content = pageContent[displayLocale];
 
-  const tp = await getTranslations({ locale: activeLocale, namespace: "Products" });
-  const hasTranslation = (key: string) => typeof tp.has === "function" && tp.has(key);
-
-  const rawCatalog = await readPublicCatalog();
-  const targetIds = ["evo-latta", "fruttato-medio-latta", "fruttato-intenso-latta"];
-  const products = rawCatalog
-    .filter((p) => targetIds.includes(p.id))
-    .map((product) => {
-      // Find the 5lt variant specifically
-      const targetVariant = product.variants?.find((v) => v.id === "5lt") ?? product.variants?.[0];
-      const priceCents = targetVariant?.priceCents ?? 0;
-      const priceLabel = formatStorefrontPrice(priceCents, activeLocale);
-
-      const translatedProductTitle = activeLocale === "it"
-        ? (product.title ?? product.id)
-        : (hasTranslation(`${product.id}.title`) ? tp(`${product.id}.title`) : product.title || product.id);
-
-      const title = activeLocale === "it"
-        ? (targetVariant?.title ?? product.title ?? product.id)
-        : (hasTranslation(`${product.id}.variants.5lt`)
-            ? tp(`${product.id}.variants.5lt`)
-            : translateVariantTitle("5lt", targetVariant?.title || "", translatedProductTitle, activeLocale));
-
-      return {
-        id: product.id,
-        title,
-        priceLabel,
-        imageSrc: targetVariant?.imageSrc ?? product.imageSrc ?? "",
-        slug: getLocalizedProductSlug(product, activeLocale),
-      };
-    });
-
-  return <Olio5LitriClient locale={activeLocale} content={content} products={products} />;
+  return <Olio5LitriClient locale={activeLocale} content={content}  />;
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {

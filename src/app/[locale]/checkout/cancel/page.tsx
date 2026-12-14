@@ -1,5 +1,7 @@
 import { setRequestLocale } from 'next-intl/server';
 import Stripe from "stripe";
+import { redirect } from "next/navigation";
+import { checkoutLocalePrefix } from "@/lib/checkoutLocale";
 import { formatMoney } from "@/lib/money";
 import { storedCheckoutPayment } from "@/lib/server/checkoutPayment";
 import { getTranslations } from "next-intl/server";
@@ -41,64 +43,40 @@ async function CancelPage({
   const sp = await Promise.resolve(searchParams);
   const sessionId = getOne(sp.session_id) ?? null;
 
-  // 1) tenta a recuperare orderId dalla session Stripe
-  let orderId: string | null = null;
+  const order = sessionId ? await prisma.order.findUnique({
+    where: { stripeCheckoutSessionId: sessionId }, include: { items: true },
+  }) : null;
   let stripeCustomerEmail: string | null = null;
-
-  if (sessionId) {
-    const stripe = getStripeOrNull();
-    if (stripe) {
-      try {
-        const s = await stripe.checkout.sessions.retrieve(sessionId);
-        orderId =
-          (s.metadata?.orderId as string | undefined) ??
-          (s.client_reference_id as string | null) ??
-          null;
-        stripeCustomerEmail = (s.customer_details?.email as string | null) ?? null;
-      } catch {
-        // ignore
+  let session: Stripe.Checkout.Session | null = null;
+  const stripe = getStripeOrNull();
+  if (order && sessionId && stripe) {
+    try {
+      session = await stripe.checkout.sessions.retrieve(sessionId);
+      stripeCustomerEmail = session.customer_details?.email ?? null;
+      // Do not release stock while a customer could still pay for this session.
+      if (order.status === "IN_ATTESA" && session.status === "open" && session.payment_status === "unpaid") {
+        session = await stripe.checkout.sessions.expire(sessionId);
       }
+    } catch { /* Leave the reservation to the signed webhook if Stripe cannot confirm expiry. */ }
+
+    if (order.paidAt || order.status === "PAGATO" || session?.status === "complete" || session?.payment_status === "paid") {
+      redirect(checkoutLocalePrefix(locale) + "/checkout/success/?session_id=" + encodeURIComponent(sessionId));
     }
-  }
-
-  // 2) trova ordine
-  const order = await prisma.order.findFirst({
-    where: orderId
-      ? { id: orderId }
-      : sessionId
-        ? { stripeCheckoutSessionId: sessionId }
-        : { id: "__missing__" },
-    include: { items: true },
-  });
-
-  // 3) se trovato e annullabile, marca CANCELED + rilascia reserved
-  if (order && order.status === "IN_ATTESA") {
-    await prisma.$transaction(async (tx) => {
-      await releaseReserved(
-        tx,
-        {
-          orderId: order.id,
-          lines: order.items.map((it) => ({ sku: it.sku, qty: it.qty })),
-        }
-      );
-
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          status: "ANNULLATO",
-          canceledAt: new Date(),
-        },
-      });
-
-      await tx.orderEvent.create({
-        data: {
-          orderId: order.id,
-          type: "ORDER_CANCELED",
+    if (session?.status === "expired" && session.payment_status === "unpaid") {
+      await prisma.$transaction(async tx => {
+        const updated = await tx.order.updateMany({
+          where: { id: order.id, stripeCheckoutSessionId: sessionId, status: "IN_ATTESA", paidAt: null },
+          data: { status: "ANNULLATO", canceledAt: new Date() },
+        });
+        if (!updated.count) return;
+        await releaseReserved(tx, { orderId: order.id, lines: order.items });
+        await tx.orderEvent.create({ data: {
+          orderId: order.id, type: "ORDER_CANCELED",
           message: "Pagamento annullato dall'utente (redirect da Stripe)",
           metaJson: JSON.stringify({ stripeCheckoutSessionId: sessionId }),
-        },
+        } });
       });
-    });
+    }
   }
 
   const visibleId = order?.orderNumber
@@ -115,12 +93,11 @@ async function CancelPage({
   return (
     <main className="min-h-[75vh] bg-gradient-to-b from-neutral-50 via-white to-white">
       <CancelTrack
-        orderId={order?.id ?? orderId ?? null}
-        sessionId={sessionId}
+        orderId={order?.id ?? null}
         itemsCount={itemsCount}
         totalCents={totalCents}
         currency={currency}
-        hasOrder={Boolean(order)}
+        hasOrder={!!order && !order.isTest}
       />
 
       <div className="mx-auto max-w-4xl px-4 py-10 sm:py-12">

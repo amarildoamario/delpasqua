@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import { Link } from "@/i18n/routing";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLocale } from "next-intl";
 import { createPortal } from "react-dom";
 import "./CartDrawer.css";
@@ -16,7 +16,7 @@ import { track } from "@/lib/analytics/track";
 import { translateCartCheckoutError, translateCartPromoError } from "@/lib/cartI18n";
 import { goToCassa } from "@/lib/client/goToCassa";
 import { convertStorefrontCents, formatMoney, formatStorefrontPrice, storefrontCurrency } from "@/lib/money";
-import type { CheckoutPayment } from "@/lib/server/checkoutPayment";
+import { useCartQuote } from "@/components/shop/useCartQuote";
 import type { CartLine } from "@/lib/shopTypes";
 import { cn } from "@/lib/utils";
 import {
@@ -30,38 +30,6 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-
-import { SHIPPING_FLAT_CENTS as SHIPPING_CENTS } from "@/lib/constants";
-import { getShippingRule } from "@/lib/shippingConfig";
-
-type PromoResult = {
-  code: string;
-  discountCents: number;
-  percent: number | null;
-  freeShipping: boolean;
-};
-
-type CheckoutPricingItem = {
-  productId: string;
-  variantId: string;
-  unitPriceCents: number;
-  qty: number;
-  lineSubtotalCents: number;
-  lineDiscountCents: number;
-  lineTotalCents: number;
-};
-
-type Totals = {
-  payment?: CheckoutPayment;
-  pricingKey?: string;
-  items: CheckoutPricingItem[];
-  subtotalCents: number;
-  discountCents: number;
-  vatCents: number;
-  shippingCents: number;
-  totalCents: number;
-  promotionApplied?: { code: string; percent?: number | null } | null;
-};
 
 const drawerStatusCopy = {
   it: {
@@ -102,15 +70,6 @@ const drawerStatusCopy = {
   },
 } as const;
 
-const drawerLabels = {
-  it: "Calcola la spedizione nel carrello per procedere",
-  en: "Calculate shipping in the cart to proceed",
-  de: "Berechnen Sie den Versand im Warenkorb, um fortzufahren",
-  nl: "Bereken de verzendkosten in de winkelwagen om door te gaan",
-  da: "Beregn forsendelse i indkøbskurven for at fortsætte",
-  no: "Beregn frakt i handlekurven for å fortsette",
-} as const;
-
 export default function CartDrawer({
   open,
   onClose,
@@ -123,8 +82,8 @@ export default function CartDrawer({
   const formatPrice = (cents: number) => formatStorefrontPrice(cents, locale);
   const currency = storefrontCurrency(locale);
   const formatPayment = (cents: number) => formatMoney(cents, currency, locale);
-  const [previewVersion, setPreviewVersion] = useState(0);
   const {
+    countryCode, shippingRule, promoApplied, setPromoApplied,
     lines,
     remove,
     setQty,
@@ -135,21 +94,9 @@ export default function CartDrawer({
     lastAvailabilityNotice,
     clearAvailabilityNotice,
   } = useCart();
-  const statusText = drawerStatusCopy[(locale as keyof typeof drawerStatusCopy)] ?? drawerStatusCopy.it;
+  const statusText = drawerStatusCopy[(locale as keyof typeof drawerStatusCopy)] ?? drawerStatusCopy.en;
 
-  const countryCode = useMemo(() => {
-    if (locale === "de") return "DE";
-    if (locale === "nl") return "NL";
-    if (locale === "da") return "DK";
-    if (locale === "no") return "NO";
-    if (locale === "it") return "IT";
-    if (locale === "us") return "US";
-    if (locale === "en") return "GB"; // Default fallback for en
-    return "GB";
-  }, [locale]);
-
-  const shippingRule = getShippingRule(countryCode);
-  const isCheckoutBlocked = locale !== "it";
+  const isCheckoutBlocked = countryCode !== "IT";
 
   const [payLoading, setPayLoading] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
@@ -157,25 +104,19 @@ export default function CartDrawer({
   const [promoInput, setPromoInput] = useState("");
   const [promoLoading, setPromoLoading] = useState(false);
   const [promoError, setPromoError] = useState<string | null>(null);
-  const [promoApplied, setPromoApplied] = useState<PromoResult | null>(null);
   const [stockToast, setStockToast] = useState("");
   const [stockToastOpen, setStockToastOpen] = useState(false);
-  const [totals, setTotals] = useState<Totals>({
-    items: [],
-    subtotalCents: 0,
-    discountCents: 0,
-    vatCents: 0,
-    shippingCents: 0,
-    totalCents: 0,
-  });
 
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
     queueMicrotask(() => setMounted(true));
   }, []);
 
+  const viewed = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    if (!open) { viewed.current = false; return; }
+    if (viewed.current) return;
+    viewed.current = true;
     track({
       type: "view_cart",
       data: {
@@ -184,8 +125,7 @@ export default function CartDrawer({
       },
     });
     void refreshAvailability();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, refreshAvailability]);
+  }, [open, lines, refreshAvailability]);
 
   useEffect(() => {
     if (!open) return;
@@ -210,11 +150,7 @@ export default function CartDrawer({
       return { line, product, variant };
     });
   }, [lines, catalog]);
-  const promoCode = promoApplied?.code;
-  const pricingKey = JSON.stringify([lines, promoCode, countryCode, locale, previewVersion]);
-  const payment = totals.pricingKey === pricingKey && totals.payment?.currency === currency ? totals.payment : undefined;
-  const pricingItems = payment?.items ?? (currency === "EUR" ? totals.items : undefined);
-  const awaitingPayment = currency !== "EUR" && !payment;
+  const { totals, payment, pricingItems, awaitingPayment, failed, remainingForFreeShipping, setPreviewVersion } = useCartQuote(open);
 
   const pricingItemsByKey = useMemo(() => {
     return new Map(
@@ -242,74 +178,9 @@ export default function CartDrawer({
   }, [catalog, clearAvailabilityNotice, lastAvailabilityNotice, open, statusText, t]);
 
   const subtotal = totals.subtotalCents;
-  const remainingForFreeShipping = Math.max(0, shippingRule.freeShippingThresholdCents + 1 - subtotal);
   const shippingPreview = totals.shippingCents;
   const discountCents = totals.discountCents;
   const total = totals.totalCents;
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function refreshTotals() {
-      if (lines.length === 0) {
-        if (!cancelled) {
-          setTotals({
-            items: [],
-            subtotalCents: 0,
-            discountCents: 0,
-            vatCents: 0,
-            shippingCents: 0,
-            totalCents: 0,
-          });
-        }
-        return;
-      }
-
-      try {
-        const response = await fetch("/api/checkout", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: lines.map((item) => ({
-              productId: item.productId,
-              variantId: item.variantId,
-              qty: item.qty,
-            })),
-            promotionCode: promoCode,
-            countryCode,
-            locale,
-          }),
-        });
-
-        if (!response.ok) return;
-
-        const data = (await response.json()) as Totals;
-        if (!cancelled) {
-          if (promoCode && !(data as Totals & { promotionApplied?: { code: string } | null }).promotionApplied) {
-            setPromoApplied(null);
-          }
-          setTotals({
-            pricingKey,
-            payment: data.payment,
-            items: Array.isArray(data.items) ? data.items : [],
-            subtotalCents: Number(data.subtotalCents ?? 0),
-            discountCents: Number(data.discountCents ?? 0),
-            vatCents: Number(data.vatCents ?? 0),
-            shippingCents: Number(data.shippingCents ?? 0),
-            totalCents: Number(data.totalCents ?? 0),
-            promotionApplied: data.promotionApplied ?? null,
-          });
-        }
-      } catch {
-        // ignore preview failures in drawer
-      }
-    }
-
-    void refreshTotals();
-    return () => {
-      cancelled = true;
-    };
-  }, [lines, promoCode, countryCode, locale, pricingKey]);
 
   async function handleApplyPromo() {
     const code = promoInput.trim();
@@ -403,32 +274,18 @@ export default function CartDrawer({
             </button>
           </div>
 
-          {lines.length > 0 && (
-            <div className="border-b border-black/5 px-6 py-3">
-              <div className="text-xs text-zinc-600">
-                {remainingForFreeShipping > 0 ? (
-                  <div className="flex items-center gap-2">
-                    <PackageOpen className="h-4 w-4 text-zinc-500" strokeWidth={1.5} />
-                    <span>
-                      {t("drawer.free_shipping_above")}{" "}
-                      <span className="font-medium text-zinc-900">
-                        {formatPrice(shippingRule.freeShippingThresholdCents)}
-                      </span>
-                      . {t("drawer.free_shipping_missing")}{" "}
-                      <span className="font-medium text-zinc-900">
-                        {formatPrice(remainingForFreeShipping)}
-                      </span>
-                    </span>
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-emerald-600">
-                    <PackageOpen className="h-4 w-4" strokeWidth={1.5} />
-                    <span className="font-medium">{t("drawer.free_shipping_active")}</span>
-                  </div>
+          <div className="px-6">{failed && (
+                  <button type="button" className="my-2 text-sm underline" onClick={() => setPreviewVersion(v => v + 1)}>
+                    {t("errors.network_retry")} {t("commerce.retry")}
+                  </button>
                 )}
-              </div>
-            </div>
-          )}
+                {!awaitingPayment && (
+                  <p role="status" className="my-2 text-xs font-medium text-[#244333]">
+                    {totals.shippingCents === 0 ? t("commerce.earned") :
+                      t("commerce.missing", { amount: formatPrice(remainingForFreeShipping) })}
+                  </p>
+                )}
+          </div>
 
           <div className="flex items-center justify-between px-6 py-3">
             <div className="text-xs tracking-[0.18em] text-zinc-500 uppercase">{t("drawer.items_count", { count: lines.length })}</div>
@@ -438,7 +295,7 @@ export default function CartDrawer({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={clear}
+                onClick={() => { track({ type: "clear_cart", data: { itemsCount: lines.length } }); clear(); }}
                 className="rounded-full text-xs tracking-[0.18em] text-zinc-600 uppercase hover:text-red-600"
               >
                 <Trash2 className="h-4 w-4" strokeWidth={1.5} />
@@ -454,7 +311,7 @@ export default function CartDrawer({
                 <p className="text-sm text-zinc-500">{t("drawer.empty")}</p>
                 <div className="mt-3 flex items-center justify-center gap-1.5 rounded-full border border-black/5 bg-zinc-50 px-3 py-1.5 text-xs text-zinc-600">
                   <PackageOpen className="h-3.5 w-3.5" strokeWidth={1.5} />
-                  <span>{t("drawer.shipping_from", { amount: formatPrice(SHIPPING_CENTS) })}</span>
+                  <span>{t("commerce.shipping", { threshold: formatPrice(shippingRule.freeShippingThresholdCents), fee: formatPrice(shippingRule.shippingFlatCents) })}</span>
                 </div>
                 <button
                   onClick={onClose}
@@ -472,7 +329,14 @@ export default function CartDrawer({
                   const imageSrc = variant?.imageSrc ?? product?.imageSrc;
                   const imageAlt = variant?.imageAlt ?? product?.imageAlt ?? product?.title ?? t("common.product_fallback");
                   const available = getAvailableQty(line.productId, line.variantId);
-                  const maxQty = available === null ? 99 : Math.max(0, available);
+                  const maxQty = Math.min(99, Math.max(0, available ?? 99));
+                  const changeQty = (qty: number) => {
+                    const next = Math.trunc(qty);
+                    if (next === line.qty) return;
+                    track({ type: "update_cart_quantity", productKey: line.productId, variantKey: line.variantId,
+                      data: { fromQty: line.qty, toQty: next, delta: next - line.qty, unitPriceCents: variant?.priceCents } });
+                    setQty(line.productId, line.variantId, next);
+                  };
 
                   return (
                     <CartLineCard
@@ -480,15 +344,20 @@ export default function CartDrawer({
                       line={line}
                       productTitle={product?.title ?? line.productId}
                       variantLabel={variant?.label ?? line.variantId}
+                      compareAt={variant?.compareAtPriceCents}
                       unit={unit}
                       lineTotal={lineTotal}
                       imageSrc={imageSrc}
                       imageAlt={imageAlt}
                       maxQty={maxQty}
-                      onRemove={() => remove(line.productId, line.variantId)}
-                      onDec={() => setQty(line.productId, line.variantId, Math.max(1, line.qty - 1))}
-                      onInc={() => setQty(line.productId, line.variantId, Math.min(maxQty, line.qty + 1))}
-                      onChange={(next) => setQty(line.productId, line.variantId, next)}
+                      onRemove={() => {
+                        track({ type: "remove_from_cart", productKey: line.productId, variantKey: line.variantId,
+                          data: { qty: line.qty, unitPriceCents: variant?.priceCents } });
+                        remove(line.productId, line.variantId);
+                      }}
+                      onDec={() => changeQty(Math.max(1, line.qty - 1))}
+                      onInc={() => changeQty(Math.min(maxQty, line.qty + 1))}
+                      onChange={changeQty}
                     />
                   );
                 })}
@@ -591,13 +460,14 @@ export default function CartDrawer({
 
               <button
                 type="button"
-                disabled={lines.length === 0 || payLoading || isCheckoutBlocked || awaitingPayment}
+                disabled={lines.length === 0 || payLoading || promoLoading || isCheckoutBlocked || awaitingPayment}
                 onClick={async () => {
                   if (payLoading) return;
                   setPayError(null);
                   setPayLoading(true);
 
                   const res = await goToCassa(lines, {
+                    countryCode, totalCents: totals.totalCents,
                     expectedPayment: payment ? { currency, totalCents: payment.totalCents } : undefined,
                     promotionCode: promoApplied?.code,
                   });
@@ -610,7 +480,7 @@ export default function CartDrawer({
 
                   onClose();
                 }}
-                className="group inline-flex h-10 sm:h-12 w-full items-center justify-center gap-1.5 sm:gap-2 rounded-[5px] bg-emerald-600 px-2 sm:px-4 text-xs sm:text-sm tracking-[0.10em] text-white shadow-sm transition-colors hover:bg-emerald-700 disabled:opacity-50"
+                className="group inline-flex h-10 sm:h-12 w-full items-center justify-center gap-1.5 sm:gap-2 rounded-[5px] bg-[#132c1c] px-2 sm:px-4 text-xs sm:text-sm tracking-[0.10em] text-white shadow-sm transition-colors hover:bg-[#244333] disabled:opacity-50"
                 data-testid="drawer-go-to-cassa"
               >
                 {payLoading ? (
@@ -629,7 +499,7 @@ export default function CartDrawer({
 
             {isCheckoutBlocked && (
               <p className="mt-2 text-center text-xs text-amber-600 font-semibold">
-                {drawerLabels[locale as keyof typeof drawerLabels] || drawerLabels.en}
+                {t("commerce.italyOnly")}
               </p>
             )}
 
@@ -650,6 +520,7 @@ function CartLineCard({
   line,
   productTitle,
   variantLabel,
+  compareAt,
   unit,
   lineTotal,
   imageSrc,
@@ -663,6 +534,7 @@ function CartLineCard({
   line: CartLine;
   productTitle: string;
   variantLabel: string;
+  compareAt?: number;
   unit: number;
   lineTotal: number;
   imageSrc?: string;
@@ -680,7 +552,7 @@ function CartLineCard({
     <Card className="overflow-hidden rounded-[5px] border-[#e8e0d6]/70 bg-white shadow-[0_8px_24px_rgba(24,24,27,0.12),0_1px_3px_rgba(24,24,27,0.08)]">
       <CardContent className="p-3 sm:p-4">
         <div className="flex gap-3 sm:gap-4">
-          <div className="relative h-24 w-24 shrink-0 overflow-hidden rounded-[5px] bg-transparent sm:h-28 sm:w-28">
+          <div className="relative h-24 w-16 shrink-0 overflow-hidden rounded-[5px] bg-transparent sm:h-28 sm:w-28">
             {imageSrc ? (
               <Image
                 src={imageSrc}
@@ -699,15 +571,16 @@ function CartLineCard({
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
-                <div className="line-clamp-2 font-serif text-[1rem] leading-tight text-zinc-900 sm:text-[1.08rem]">
+                <div className="font-serif text-[1rem] leading-tight text-zinc-900 sm:text-[1.08rem]">
                   {productTitle}
                 </div>
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                  <div className="max-w-full truncate text-[11px] font-medium tracking-[0.14em] text-[#b86c21] uppercase">
+                  <div className="max-w-full text-[11px] font-medium tracking-[0.14em] text-[#b86c21] uppercase">
                     {variantLabel}
                   </div>
                   <span className="text-zinc-300">•</span>
                   <div className="text-[11px] text-zinc-500">
+                    {compareAt && convertStorefrontCents(compareAt, locale) > unit ? <del className="mr-1">{formatStorefrontPrice(compareAt, locale)}</del> : null}
                     {unit > 0 ? t("common.per_item_with_price", { price: formatMoney(unit, storefrontCurrency(locale), locale) }) : "--"}
                   </div>
                 </div>
@@ -728,7 +601,7 @@ function CartLineCard({
             </div>
 
             <div className="mt-auto pt-4">
-              <div className="flex items-center justify-between gap-3 border-t border-[#eee6dc] pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#eee6dc] pt-3">
                 <QtyStepper qty={line.qty} maxQty={maxQty} onDec={onDec} onInc={onInc} onChange={onChange} />
                 <div className="text-right">
                   <div className="text-[10px] uppercase tracking-[0.16em] text-zinc-500">{t("common.total")}</div>

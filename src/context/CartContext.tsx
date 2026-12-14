@@ -47,7 +47,17 @@ export type CartAddToast = {
 };
 export type { CartAvailabilityNotice } from "@/lib/cartNormalization";
 
+type Promotion = { code: string; discountCents: number; percent: number | null; freeShipping: boolean };
+
 type CartState = {
+  shippingRule: import("@/lib/shippingConfig").ItalyRates;
+  countryCode: string;
+  setCountryCode: (code: string) => void;
+  promoApplied: Promotion | null;
+  setPromoApplied: (promo: Promotion | null) => void;
+  hydrated: boolean;
+  stockFailed: boolean;
+  refreshCatalogStock: () => Promise<void>;
   lines: CartLine[];
   add: (line: CartLine, meta?: CartAddMeta) => Promise<CartAddResult>;
   remove: (productId: string, variantId: string) => void;
@@ -82,11 +92,16 @@ function sameLines(a: CartLine[], b: CartLine[]) {
 export function CartProvider({
   children,
   initialCatalog = [],
+  shippingRule,
 }: {
   children: React.ReactNode;
+  shippingRule: import("@/lib/shippingConfig").ItalyRates;
   initialCatalog?: Product[] | unknown[];
 }) {
+  const [countryCode, setCountryCode] = useState("IT");
+  const [promoApplied, setPromoApplied] = useState<Promotion | null>(null);
   const [lines, setLines] = useState<CartLine[]>([]);
+  const [stockFailed, setStockFailed] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [availabilityBySku, setAvailabilityBySku] = useState<AvailabilityMap>({});
   const [catalog, setCatalog] = useState<Product[]>(initialCatalog as Product[]);
@@ -201,6 +216,15 @@ export function CartProvider({
     return next;
   }, []);
 
+  const refreshCatalogStock = useCallback(async () => {
+    const skus = catalog.flatMap((p) => p.variants.map((v) => getSku(p.id, v.id))).filter((sku): sku is string => !!sku);
+    try {
+      const patch = await fetchAvailabilityForSkus(skus);
+      mergeAvailability(patch);
+      setStockFailed(skus.some(sku => typeof patch[sku] !== "number"));
+    } catch { setStockFailed(true); }
+  }, [catalog, getSku, fetchAvailabilityForSkus, mergeAvailability]);
+
   const buildAddResult = useCallback(
     (args: {
       prevLines: CartLine[];
@@ -273,8 +297,6 @@ export function CartProvider({
     )];
 
     if (skus.length === 0) {
-      availabilityRef.current = {};
-      setAvailabilityBySku({});
       return;
     }
 
@@ -339,9 +361,9 @@ export function CartProvider({
     (productId: string, variantId: string) => {
       const sku = getSku(productId, variantId);
       if (!sku) return null;
-      return normalizeAvailableQty(availabilityRef.current[sku]);
+      return normalizeAvailableQty(availabilityBySku[sku]);
     },
-    [getSku]
+    [getSku, availabilityBySku]
   );
 
   const add = useCallback(
@@ -354,18 +376,16 @@ export function CartProvider({
       }
 
       const sku = getCartLineSku(line.productId, line.variantId, currentVariantLocationByKey);
-      let mergedAvailability = availabilityRef.current;
-
-      if (sku && typeof mergedAvailability[sku] !== "number") {
-        try {
-          const fetched = await fetchAvailabilityForSkus([sku]);
-          mergedAvailability = mergeAvailability(fetched);
-        } catch {
-          mergedAvailability = availabilityRef.current;
-        }
-      }
-
+      const fetched = sku ? await fetchAvailabilityForSkus([sku]).catch(() => null) : null;
       const prev = linesRef.current;
+      if (!sku || !fetched || typeof fetched[sku] !== "number") {
+        setStockFailed(true);
+        return buildAddResult({
+          prevLines: prev, nextLines: prev, line,
+          availability: availabilityRef.current, variantLocationByKey: currentVariantLocationByKey,
+        });
+      }
+      const mergedAvailability = mergeAvailability(fetched);
       const idx = prev.findIndex(
         (item) => item.productId === line.productId && item.variantId === line.variantId
       );
@@ -443,9 +463,8 @@ export function CartProvider({
 
   const clear = useCallback(() => {
     linesRef.current = [];
-    availabilityRef.current = {};
     setLines([]);
-    setAvailabilityBySku({});
+    setPromoApplied(null);
     setLastAvailabilityNotice(null);
     setLastCartToast(null);
     try {
@@ -468,6 +487,7 @@ export function CartProvider({
 
   const value = useMemo(
     () => ({
+      countryCode, setCountryCode, promoApplied, setPromoApplied, shippingRule, hydrated, stockFailed, refreshCatalogStock,
       lines: hydrated ? lines : [],
       add,
       remove,
@@ -484,6 +504,7 @@ export function CartProvider({
       clearCartToast,
     }),
     [
+      countryCode, promoApplied, shippingRule, stockFailed, refreshCatalogStock,
       add,
       catalog,
       clear,

@@ -1,7 +1,7 @@
 "use client";
 
 import { track } from "@/lib/analytics/track";
-import { getOrCreateCartId } from "@/lib/analytics/cartId";
+
 import { checkoutLocaleFromPathname } from "@/lib/checkoutLocale";
 import type { CheckoutPayment } from "@/lib/server/checkoutPayment";
 
@@ -42,6 +42,7 @@ export async function goToCassa(
   options?: {
     promotionCode?: string;
     countryCode?: string;
+    totalCents?: number;
     expectedPayment?: Pick<CheckoutPayment, "currency" | "totalCents">;
   }
 ): Promise<GoToCassaResult> {
@@ -49,15 +50,15 @@ export async function goToCassa(
 
   try {
     const idempotencyKey = safeUuid();
-    const cartId = getOrCreateCartId();
-
-    track({ type: "begin_checkout", cartId, data: { linesCount: lines.length } });
-    track({ type: "checkout_click", cartId, data: { itemsCount: lines.length } });
+    track({ type: "begin_checkout", data: {
+      itemsCount: lines.length, totalCents: options?.totalCents,
+      isTest: lines.every(line => line.productId === "prodotto-test"),
+    } });
 
     const pathname = typeof window !== "undefined" ? window.location.pathname : "";
     const locale = checkoutLocaleFromPathname(pathname);
 
-    const body: Record<string, unknown> = { items: lines, cartId, locale };
+    const body: Record<string, unknown> = { items: lines, locale };
     if (options?.expectedPayment) body.expectedPayment = options.expectedPayment;
     if (options?.promotionCode) {
       body.promotionCode = options.promotionCode.trim().toUpperCase();
@@ -78,7 +79,7 @@ export async function goToCassa(
     if (!res.ok) {
       let serverMsg = "";
       try {
-        const j = await res.json();
+        const j = await res.clone().json();
         serverMsg = typeof j?.message === "string" ? j.message : j?.error === "CHECKOUT_PRICE_CHANGED" ? j.error : "";
       } catch {
         try {
@@ -103,7 +104,7 @@ export async function goToCassa(
     }
 
     const data = (await res.json()) as { orderId: string; checkoutUrl: string };
-    if (!data?.checkoutUrl) return { ok: false, message: "Risposta server non valida." };
+    if (!data?.checkoutUrl?.startsWith("https://checkout.stripe.com/")) return { ok: false, message: "Risposta server non valida." };
 
     window.location.href = data.checkoutUrl;
     return { ok: true };

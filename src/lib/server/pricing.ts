@@ -1,6 +1,7 @@
-import type { ProductMerch } from "@/generated/prisma";
+import { clampInt, isActiveWithinWindow, applyProductMerchDiscount } from "./merchPricing";
+import { italyShippingRule, italyShippingCost } from "../shippingConfig";
 import { makeInventorySku } from "@/lib/inventorySku";
-import { readCatalog } from "@/lib/server/catalog";
+import { readPublicCatalog } from "@/lib/server/catalog";
 import { prisma } from "@/lib/server/prisma";
 import { evaluatePromotionEligibility } from "@/lib/server/promotionUsage";
 import { getStoreSettings } from "@/lib/server/settings";
@@ -61,10 +62,6 @@ export type PricingResult = {
   };
 };
 
-function clampInt(n: number, min: number, max: number) {
-  return Math.max(min, Math.min(max, Math.trunc(n)));
-}
-
 function getOptionalString(obj: unknown, key: string): string | null {
   if (!obj || typeof obj !== "object") return null;
   const v = (obj as Record<string, unknown>)[key];
@@ -77,35 +74,6 @@ function getOptionalBoolean(obj: unknown, key: string): boolean | null {
   return typeof v === "boolean" ? v : null;
 }
 
-function isActiveWithinWindow(args: {
-  startsAt: Date | null;
-  endsAt: Date | null;
-  now?: Date;
-}) {
-  const now = args.now ?? new Date();
-  const startsOk = !args.startsAt || args.startsAt <= now;
-  const endsOk = !args.endsAt || args.endsAt >= now;
-  return startsOk && endsOk;
-}
-
-function applyProductMerchDiscount(unitPriceCents: number, merch: ProductMerch | null) {
-  if (!merch) return unitPriceCents;
-
-  let next = unitPriceCents;
-  const percent = clampInt(merch.discountPercent ?? 0, 0, 100);
-  const fixed = clampInt(merch.discountCents ?? 0, 0, 10_000_000);
-
-  if (percent > 0) {
-    next = Math.round((next * (100 - percent)) / 100);
-  }
-
-  if (fixed > 0) {
-    next = Math.max(0, next - fixed);
-  }
-
-  return clampInt(next, 0, 10_000_000);
-}
-
 export async function computeOrderPricing(args: {
   lines: PricingInputLine[];
   promotionCode?: string;
@@ -115,7 +83,7 @@ export async function computeOrderPricing(args: {
   if (!isActiveMarketCountry(countryCode)) {
     throw Object.assign(new Error("Le spedizioni sono attualmente disponibili solo in Italia."), { status: 400 });
   }
-  const catalog = (await readCatalog()) as unknown as Product[];
+  const catalog = (await readPublicCatalog()) as unknown as Product[];
   const now = new Date();
   const productKeys = [...new Set(args.lines.map((line) => line.productId))];
   const merchRows = productKeys.length
@@ -244,11 +212,7 @@ export async function computeOrderPricing(args: {
   if (!orderFreeShipping) {
     const isItaly = countryCode.toUpperCase() === "IT";
     if (isItaly) {
-      const threshold = settings.freeShippingThresholdCents > 0 ? settings.freeShippingThresholdCents : shippingRule.freeShippingThresholdCents;
-      const flatFee = settings.shippingFlatCents > 0 ? settings.shippingFlatCents : shippingRule.shippingFlatCents;
-      shippingCents = subtotalCents > threshold
-        ? 0
-        : flatFee;
+      shippingCents = italyShippingCost(italyShippingRule(settings), subtotalCents);
     } else {
       // International order
       if (subtotalCents > 50000) {

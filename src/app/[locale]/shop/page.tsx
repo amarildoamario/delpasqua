@@ -6,7 +6,6 @@ import { getLocalizedProductSlug } from "@/lib/productSlugs";
 import { pageMetadata, absoluteUrl, localizedPath } from "@/lib/seo";
 import ShopPageClient from "./ShopPageClient";
 import {
-  shopCopy,
   shopHeaderCopy,
   viewModeLabels,
   categoriesCopy,
@@ -67,18 +66,7 @@ async function ShopPage({ params }: { params: Promise<{ locale: string }> }) {
     title: product.title ?? product.id,
     subtitle: product.subtitle ?? null,
     badge: product.badge ?? null,
-    merchBadge: (product as Record<string, unknown>).merchBadge as string | null ?? null,
-    imageSrc: product.imageSrc ?? null,
-    imageAlt: product.imageAlt ?? product.title ?? product.id,
-    variants: product.variants?.map((variant) => ({
-      id: variant.id,
-      label: variant.label ?? null,
-      title: variant.title ?? null,
-      priceCents: Number(variant.priceCents ?? 0),
-      compareAtPriceCents: typeof variant.compareAtPriceCents === "number" ? variant.compareAtPriceCents : undefined,
-      imageSrc: variant.imageSrc ?? null,
-      imageAlt: variant.imageAlt ?? null,
-    })) ?? [],
+    variants: product.variants.map(variant => ({ id: variant.id, priceCents: Number(variant.priceCents ?? 0) })),
     category: product.category ?? null,
   }));
 
@@ -103,7 +91,6 @@ async function ShopPage({ params }: { params: Promise<{ locale: string }> }) {
     ]
   };
 
-  const copy = shopCopy[locale as keyof typeof shopCopy] ?? shopCopy.it;
   const hCopy = shopHeaderCopy[locale as keyof typeof shopHeaderCopy] ?? shopHeaderCopy.it;
   const viewModeLabel = viewModeLabels[locale as keyof typeof viewModeLabels] ?? viewModeLabels.it;
   const catCopy = categoriesCopy[locale as keyof typeof categoriesCopy] ?? categoriesCopy.it;
@@ -118,7 +105,6 @@ async function ShopPage({ params }: { params: Promise<{ locale: string }> }) {
       />
       <ShopPageClient 
         initialProducts={initialProducts} 
-        copy={copy}
         hCopy={hCopy}
         viewModeLabel={viewModeLabel}
         categoriesCopy={catCopy}

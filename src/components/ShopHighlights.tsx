@@ -1,5 +1,6 @@
 "use client";
 
+import { track } from "@/lib/analytics/track";
 import { formatStorefrontPrice } from "@/lib/money";
 import { Link } from "@/i18n/routing";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -106,6 +107,9 @@ export default function ShopHighlights({ initialProducts }: ShopHighlightsProps)
         priceCaption: hasMany && !homeVariant ? copy.from : copy.price,
         priceCents: minPriceCents,
         defaultVariantId: cardVariant?.id,
+        compareAtPriceCents: cardVariant?.compareAtPriceCents,
+        variantLabel: cardVariant && tp.has(p.id + ".variants." + cardVariant.id)
+          ? tp(p.id + ".variants." + cardVariant.id) : cardVariant?.label,
         badge: tp(`${p.id}.badge`) || p.badge,
         merchBadge: p.merchBadge,
         imageSrc: cardVariant?.imageSrc ?? p.imageSrc,
@@ -115,6 +119,13 @@ export default function ShopHighlights({ initialProducts }: ShopHighlightsProps)
       };
     });
   }, [copy.from, copy.price, tp, locale, catalog]);
+
+  const sentList = useRef(false);
+  useEffect(() => {
+    if (sentList.current || !products.length) return;
+    sentList.current = true;
+    track({ type: "view_item_list", data: { itemsCount: products.length } });
+  }, [products.length]);
 
   const itemRefs = useRef<Array<HTMLDivElement | null>>([]);
   const scrollerRef = useRef<HTMLDivElement | null>(null);

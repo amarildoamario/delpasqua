@@ -1,15 +1,16 @@
-import { setRequestLocale } from 'next-intl/server';
+import { setRequestLocale, getTranslations } from 'next-intl/server';
 import { pageMetadata } from "@/lib/seo";
 import CartPageClient from "./CartPageClient";
-import { cartStatusTemplates, labels, countries } from "./cartData";
+import { cartStatusTemplates, countries } from "./cartData";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);
 
+  const t = await getTranslations({ locale, namespace: "Cart.page" });
   return pageMetadata({
-    title: locale === "en" ? "Cart" : "Carrello",
-    description: locale === "en" ? "Your Del Pasqua cart." : "Il tuo carrello Del Pasqua.",
+    title: t("title"),
+    description: t("title") + " · Frantoio Del Pasqua",
     path: locale === "it" ? "/carrello/" : "/cart/",
     locale,
     index: false,
@@ -20,18 +21,13 @@ export async function generateMetadata({ params }: { params: Promise<{ locale: s
 async function CartPage({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
   setRequestLocale(locale);
-  const statusTemplates = cartStatusTemplates[locale as keyof typeof cartStatusTemplates] ?? cartStatusTemplates.it;
-  const shippingLabels = labels[locale as keyof typeof labels] ?? labels.it;
-  const countryList = countries.map((c) => ({
-    code: c.code,
-    flag: c.flag,
-    name: c.name[locale as keyof typeof c.name] ?? c.name.en,
-  }));
+  const statusTemplates = cartStatusTemplates[locale as keyof typeof cartStatusTemplates] ?? cartStatusTemplates.en;
+  const region = new Intl.DisplayNames([locale === "us" ? "en-US" : locale], { type: "region" });
+  const countryList = countries.map(code => ({ code, name: region.of(code) ?? code }));
 
   return (
     <CartPageClient 
       statusTemplates={statusTemplates}
-      shippingLabels={shippingLabels}
       countryList={countryList}
     />
   );

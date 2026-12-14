@@ -47,75 +47,24 @@ export const cartStatusTemplates = {
     addAdjusted: "{title}: bare {availableQty} tilgjengelig. {addedQty} lagt til.",
     addRejected: "{title} er ikke tilgjengelig.",
   },
-};
-
-export const labels = {
-  it: {
-    shippingTitle: "Calcolo Spedizione Internazionale",
-    shippingDesc: "Per spedizioni al di fuori dell'Italia, seleziona il paese e inserisci il CAP per calcolare i costi e sbloccare la cassa.",
-    country: "Nazione di Destinazione",
-    zipCode: "CAP / Codice Postale",
-    zipPlaceholder: "Inserisci il CAP...",
-    blockMessage: "Inserisci nazione e CAP per calcolare la spedizione e sbloccare il checkout.",
-    zipError: "Inserisci un CAP valido.",
+  es: {
+    lineReduced: "Cantidad de {title} ajustada a {qty} por disponibilidad.",
+    lineRemoved: "Se ha eliminado {title} porque se ha agotado.",
+    lineMigrated: "Se ha actualizado {title} tras un cambio de catálogo.",
+    invalidRemoved: "Se ha eliminado un producto que ya no está disponible.",
+    addAdjusted: "{title} · Disponibles {availableQty}. Se han añadido {addedQty}.",
+    addRejected: "{title} no está disponible.",
   },
-  en: {
-    shippingTitle: "Calculate International Shipping",
-    shippingDesc: "For shipping outside Italy, please select your country and enter your ZIP code.",
-    country: "Destination Country",
-    zipCode: "ZIP / Postal Code",
-    zipPlaceholder: "Enter ZIP code...",
-    blockMessage: "Enter country and ZIP code to calculate shipping and unlock checkout.",
-    zipError: "Please enter a valid ZIP code.",
-  },
-  de: {
-    shippingTitle: "Internationalen Versand berechnen",
-    shippingDesc: "Für den Versand außerhalb Italiens wählen Sie bitte Ihr Land aus und geben Sie Ihre Postleitzahl ein.",
-    country: "Bestimmungsland",
-    zipCode: "PLZ / Postleitzahl",
-    zipPlaceholder: "PLZ eingeben...",
-    blockMessage: "Geben Sie Land und PLZ ein, um den Versand zu berechnen und die Kasse freizugeben.",
-    zipError: "Bitte geben Sie eine gültige PLZ ein.",
-  },
-  nl: {
-    shippingTitle: "Internationale verzending berekenen",
-    shippingDesc: "Selecteer uw land en voer uw postcode in voor verzending buiten Italië.",
-    country: "Land van bestemming",
-    zipCode: "Postcode",
-    zipPlaceholder: "Postcode invoeren...",
-    blockMessage: "Voer land en postcode in om de verzending te berekenen en het afrekenen te ontgrendelen.",
-    zipError: "Voer een geldige postcode in.",
-  },
-  da: {
-    shippingTitle: "Beregn international forsendelse",
-    shippingDesc: "For forsendelse uden for Italien skal du vælge dit land og indtaste dit postnummer.",
-    country: "Modtagerland",
-    zipCode: "Postnummer",
-    zipPlaceholder: "Indtast postnummer...",
-    blockMessage: "Indtast land og postnummer for at beregne forsendelse og låse op for kassen.",
-    zipError: "Indtast venligst et gyldigt postnummer.",
-  },
-  no: {
-    shippingTitle: "Beregn internasjonal frakt",
-    shippingDesc: "For frakt utenfor Italia, velg land og skriv inn postnummer.",
-    country: "Destinasjonsland",
-    zipCode: "Postnummer",
-    zipPlaceholder: "Skriv inn postnummer...",
-    blockMessage: "Skriv inn land og postnummer for å beregne frakt og låse opp kassen.",
-    zipError: "Vennligst skriv inn et gyldig postnummer.",
+  fr: {
+    lineReduced: "Quantité de {title} ajustée à {qty} selon le stock disponible.",
+    lineRemoved: "{title} a été retiré du panier car il est épuisé.",
+    lineMigrated: "{title} a été mis à jour après une modification du catalogue.",
+    invalidRemoved: "Un produit indisponible a été retiré du panier.",
+    addAdjusted: "{title} · {availableQty} disponibles. Quantité ajoutée · {addedQty}.",
+    addRejected: "{title} est indisponible.",
   },
 };
 
-export const countries = [
-  { code: "DE", flag: "de", name: { it: "Germania", en: "Germany", de: "Deutschland", nl: "Duitsland", da: "Tyskland", no: "Tyskland" } },
-  { code: "NL", flag: "nl", name: { it: "Paesi Bassi", en: "Netherlands", de: "Niederlande", nl: "Nederland", da: "Nederlandene", no: "Nederland" } },
-  { code: "DK", flag: "da", name: { it: "Danimarca", en: "Denmark", de: "Dänemark", nl: "Denemarken", da: "Danmark", no: "Danmark" } },
-  { code: "NO", flag: "no", name: { it: "Norvegia", en: "Norway", de: "Norwegen", nl: "Noorwegen", da: "Norge", no: "Norge" } },
-  { code: "US", flag: "us", name: { it: "Stati Uniti", en: "United States", de: "Vereinigte Staaten", nl: "Verenigde Staten", da: "USA", no: "USA" } },
-  { code: "GB", flag: "en", name: { it: "Regno Unito (Inghilterra)", en: "United Kingdom", de: "Vereinigtes Königreich", nl: "Verenigd Koninkrijk", da: "Storbritannien", no: "Storbritannia" } },
-  { code: "IT", flag: "it", name: { it: "Italia", en: "Italy", de: "Italien", nl: "Italië", da: "Italien", no: "Italia" } },
-];
-
+export const countries = ["IT", "DE", "NL", "DK", "NO", "US", "GB", "ES", "FR"];
 export type CartStatusTemplates = typeof cartStatusTemplates.it;
-export type CartLabels = typeof labels.it;
-export type CountryItem = { code: string; flag: string; name: string };
+export type CountryItem = { code: string; name: string };

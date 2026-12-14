@@ -1,8 +1,9 @@
 "use client";
+import { LandingProducts } from "@/components/shop/CommerceCard";
 import React from "react";
 import Image from "next/image";
 import { Link } from "@/i18n/routing";
-import { ArrowRight, Leaf, ShieldCheck, ShoppingBag, Droplet, CheckCircle2, Award, Wine, Info } from "lucide-react";
+import { Leaf, ShieldCheck, ShoppingBag, Droplet, CheckCircle2, Award, Wine, Info } from "lucide-react";
 import { olio5LitriUi } from "./olio5LitriUi";
 import Footer from "@/components/Footer";
 
@@ -46,13 +47,7 @@ export type LandingPageContent = {
 type Props = {
   locale: string;
   content: LandingPageContent;
-  products: {
-    id: string;
-    title: string;
-    priceLabel: string;
-    imageSrc: string;
-    slug: string;
-  }[];
+
 };
 
 // Double Background Card
@@ -129,7 +124,7 @@ const renderComparisonCell = (val: string, isTin: boolean) => {
   );
 };
 
-export default function Olio5LitriClient({ locale, content, products }: Props) {
+export default function Olio5LitriClient({ locale, content }: Props) {
   const text = (key: string) => olio5LitriUi[key][locale] ?? olio5LitriUi[key].en;
   const renderedIcon = (iconName: string) => {
     switch (iconName) {
@@ -153,7 +148,7 @@ export default function Olio5LitriClient({ locale, content, products }: Props) {
       <div className="absolute bottom-[25%] left-[-10%] w-[400px] h-[400px] rounded-full bg-[#3D5A3D]/5 blur-[110px] pointer-events-none select-none" />
 
       {/* 1. HERO SECTION */}
-      <section className="relative h-[55vh] lg:h-[70vh] overflow-hidden bg-[#0A0E0B] flex items-center justify-center border-b border-[#2D3E30]/20 md:[clip-path:inset(0)]">
+      <section className="relative py-6 lg:py-10 overflow-hidden bg-[#0A0E0B] flex items-center justify-center border-b border-[#2D3E30]/20 md:[clip-path:inset(0)]">
         <div aria-hidden="true" className="absolute inset-0 select-none pointer-events-none md:fixed">
           <Image
             src={content.heroImage}
@@ -168,13 +163,13 @@ export default function Olio5LitriClient({ locale, content, products }: Props) {
         <div className="absolute inset-0 bg-gradient-to-b from-[#0A0E0B]/30 via-[#0A0E0B]/60 to-[#0A0E0B]" />
         
         <div className="relative z-10 max-w-5xl mx-auto px-6 text-center">
-          <div className="inline-flex items-center gap-2 text-[11px] font-semibold tracking-[0.25em] text-[#D5B27F] uppercase mb-6">
+          <div className="inline-flex items-center gap-2 text-[11px] font-semibold tracking-[0.25em] text-[#D5B27F] uppercase mb-2">
             <span className="h-px w-6 bg-[#D5B27F]/70" />
             {content.kicker}
             <span className="h-px w-6 bg-[#D5B27F]/70" />
           </div>
           
-          <h1 className="font-serif text-4xl sm:text-5xl lg:text-6xl xl:text-7xl font-light leading-[1.15] tracking-tight text-stone-100">
+          <h1 className="font-serif text-3xl sm:text-4xl lg:text-5xl xl:text-6xl font-light leading-[1.15] tracking-tight text-stone-100">
             {locale === "it" ? (
               <>
                 Olio Extravergine <br className="hidden sm:inline" />
@@ -190,14 +185,16 @@ export default function Olio5LitriClient({ locale, content, products }: Props) {
             )}
           </h1>
           
-          <p className="mt-6 max-w-3xl mx-auto text-[#D6D3D1] text-sm sm:text-base lg:text-lg font-light leading-relaxed opacity-95">
+          <p className="mt-3 max-w-3xl mx-auto text-[#D6D3D1] text-sm sm:text-base lg:text-lg font-light leading-relaxed opacity-95">
             {content.subtitle}
           </p>
         </div>
       </section>
 
+      <LandingProducts ids={["evo-latta", "fruttato-medio-latta", "fruttato-intenso-latta"]} fixedVariant="5lt" />
+
       {/* 2. BREADCRUMBS */}
-      <div className="bg-[#0A0E0B] pt-12 pb-6 border-b border-[#2D3E30]/20">
+      <div className="bg-[#0A0E0B] py-4 border-b border-[#2D3E30]/20">
         <div className="mx-auto max-w-7xl px-6">
           <nav className="flex items-center gap-2 text-[11px] font-medium tracking-[0.2em] text-[#D5B27F] uppercase">
             <Link href="/" className="hover:text-[#10B981] transition-colors font-semibold text-[#D5B27F]/80">Home</Link>
@@ -465,66 +462,7 @@ export default function Olio5LitriClient({ locale, content, products }: Props) {
         </section>
       )}
 
-      {/* 8. PRODUCTS CATALOG SELECTION (Exactly 3 Cards in the bottom) */}
-      {products.length > 0 && (
-        <section className="bg-[#0D130E] py-20 lg:py-28 border-t border-b border-[#2D3E30]/20">
-          <div className="mx-auto max-w-7xl px-6">
-            <div className="text-center max-w-xl mx-auto mb-16">
-              <span className="text-[11px] font-semibold tracking-[0.2em] text-[#D5B27F] uppercase">
-                {text("buyLabel")}
-              </span>
-              <h2 className="font-serif text-3xl sm:text-4xl lg:text-5xl font-light tracking-tight text-[#D5B27F] mt-3">
-                {text("selectionTitle")}
-              </h2>
-            </div>
 
-            <div className="grid gap-8 sm:grid-cols-2 lg:grid-cols-3 max-w-5xl mx-auto">
-              {products.map((product) => (
-                <DoubleBgCard 
-                  key={product.id}
-                  offsetColor="bg-[#3D5A3D]/10 border-[#3D5A3D]/25" 
-                  borderColor="border-[#2D3E30]"
-                  paddingClass="p-0"
-                  className="h-full"
-                  pattern="grid"
-                >
-                  {/* Image Container */}
-                  <div className="relative aspect-[4/5] bg-[#0A0E0B] w-full overflow-hidden rounded-t-[5px] border-b border-[#2D3E30]/60">
-                    <Image
-                      src={product.imageSrc}
-                      alt={product.title}
-                      fill
-                      sizes="(max-width: 1024px) 100vw, 33vw"
-                      className="object-contain p-6 transition-transform duration-700 ease-out group-hover:scale-103 opacity-90 group-hover:opacity-100"
-                    />
-                  </div>
-                  {/* Content Details */}
-                  <div className="p-6 flex-1 flex flex-col justify-between">
-                    <div>
-                      <h4 className="font-serif text-lg font-semibold text-[#F5F5F4] group-hover:text-[#D5B27F] transition-colors leading-snug">
-                        {product.title}
-                      </h4>
-                      <div className="mt-3 text-sm font-bold text-[#D5B27F]">
-                        {product.priceLabel} <span className="text-[10px] text-[#A8A29E] font-normal">IVA incl.</span>
-                      </div>
-                    </div>
-                    
-                    <div className="mt-6">
-                      <Link
-                        href={{ pathname: "/shop/[prodotto]", params: { prodotto: product.slug } } as never}
-                        className="w-full py-3 bg-[#3D5A3D] hover:bg-[#2C412C] text-[#F5F5F4] rounded-[5px] flex items-center justify-center gap-2 text-xs font-semibold uppercase tracking-wider transition-colors shadow-sm border border-[#2D3E30]/35"
-                      >
-                        <span>{text("buyButton")}</span>
-                        <ArrowRight className="h-4 w-4" />
-                      </Link>
-                    </div>
-                  </div>
-                </DoubleBgCard>
-              ))}
-            </div>
-          </div>
-        </section>
-      )}
 
       {/* 9. SEO LONG-FORM CONTENT */}
       <section className="bg-[#0A0E0B] py-16">

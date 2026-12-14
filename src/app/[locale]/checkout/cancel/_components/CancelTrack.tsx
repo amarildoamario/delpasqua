@@ -5,7 +5,6 @@ import { track } from "@/lib/analytics/track";
 
 type Props = {
   orderId: string | null;
-  sessionId: string | null;
   itemsCount: number;
   totalCents: number;
   currency: string; // "EUR"
@@ -14,7 +13,6 @@ type Props = {
 
 export default function CancelTrack({
   orderId,
-  sessionId,
   itemsCount,
   totalCents,
   currency,
@@ -23,7 +21,7 @@ export default function CancelTrack({
   const fired = useRef(false);
 
   useEffect(() => {
-    if (fired.current) return;
+    if (!orderId || !hasOrder || fired.current) return;
     fired.current = true;
 
     track({
@@ -33,11 +31,10 @@ export default function CancelTrack({
         currency,
         totalCents,
         itemsCount,
-        sessionId,
         hasOrder,
       },
     });
-  }, [orderId, sessionId, itemsCount, totalCents, currency, hasOrder]);
+  }, [orderId, itemsCount, totalCents, currency, hasOrder]);
 
   return null;
 }

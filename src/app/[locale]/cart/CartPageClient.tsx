@@ -1,5 +1,5 @@
 "use client";
-import type { CartStatusTemplates, CartLabels, CountryItem } from "./cartData";
+import type { CartStatusTemplates, CountryItem } from "./cartData";
 
 import Image from "next/image";
 import { Link } from "@/i18n/routing";
@@ -16,62 +16,27 @@ import { translateCartCheckoutError, translateCartPromoError } from "@/lib/cartI
 import { getLocalizedProductHref } from "@/lib/productSlugs";
 import type { Product } from "@/lib/shopTypes";
 import { convertStorefrontCents, formatMoney, formatStorefrontPrice, storefrontCurrency } from "@/lib/money";
-import type { CheckoutPayment } from "@/lib/server/checkoutPayment";
-import { getShippingRule } from "@/lib/shippingConfig";
+import { goToCassa } from "@/lib/client/goToCassa";
+import { CommerceCard, useCatalogStock } from "@/components/shop/CommerceCard";
+import { useCartQuote } from "@/components/shop/useCartQuote";
 import { cn } from "@/lib/utils";
 
-type Totals = {
-  payment?: CheckoutPayment;
-  pricingKey?: string;
-  items: CheckoutPricingItem[];
-  subtotalCents: number;
-  discountCents: number;
-  vatCents: number;
-  shippingCents: number;
-  totalCents: number;
-  promotionApplied?: { code: string; percent?: number | null } | null;
-};
-
-type CheckoutPricingItem = {
-  productId: string;
-  variantId: string;
-  unitPriceCents: number;
-  qty: number;
-  lineSubtotalCents: number;
-  lineDiscountCents: number;
-  lineTotalCents: number;
-};
-
-type PromoResult = {
-  code: string;
-  discountCents: number;
-  percent: number | null;
-  freeShipping: boolean;
-};
-
-
-
-function productHref(product: Product | undefined, locale: string) {
-  return product ? (getLocalizedProductHref(product, locale) as never) : "/shop";
+function productHref(product: Product | undefined, locale: string, variantId?: string) {
+  return product ? { ...getLocalizedProductHref(product, locale), query: { v: variantId ?? product.variants[0]?.id } } : "/shop";
 }
-
-
-
-
 
 function getFlagLocale(country: string): string {
   const c = country.toLowerCase();
+  if (c === "gb") return "en";
   if (c === "dk") return "da";
   return c;
 }
 
 export default function CartPageClient({
   statusTemplates,
-  shippingLabels,
   countryList,
 }: {
   statusTemplates: CartStatusTemplates;
-  shippingLabels: CartLabels;
   countryList: CountryItem[];
 }) {
   const t = useTranslations("Cart");
@@ -79,7 +44,6 @@ export default function CartPageClient({
   const formatPrice = (cents: number) => formatStorefrontPrice(cents, locale);
   const currency = storefrontCurrency(locale);
   const formatPayment = (cents: number) => formatMoney(cents, currency, locale);
-  const [previewVersion, setPreviewVersion] = useState(0);
   const statusText = useMemo(() => ({
     lineReduced: (title: string, qty: number) => statusTemplates.lineReduced.replace("{title}", title).replace("{qty}", String(qty)),
     lineRemoved: (title: string) => statusTemplates.lineRemoved.replace("{title}", title),
@@ -101,12 +65,13 @@ export default function CartPageClient({
         da: `${title}: antallet blev reduceret pga. begraenset lager.`,
         no: `${title}: antallet ble redusert paa grunn av begrenset lager.`,
       };
-      return fallbacks[locale] || fallbacks.it;
+      return fallbacks[locale] || fallbacks.en;
     }
   }), [statusTemplates, locale]);
 
   const cart = useCart();
-  const { getAvailableQty, refreshAvailability, catalog, lastAvailabilityNotice, clearAvailabilityNotice } = cart;
+  useCatalogStock();
+  const { getAvailableQty, catalog, lastAvailabilityNotice, clearAvailabilityNotice } = cart;
 
   const [payError, setPayError] = useState<string | null>(null);
   const [payLoading, setPayLoading] = useState(false);
@@ -114,32 +79,11 @@ export default function CartPageClient({
   const [promoInput, setPromoInput] = useState("");
   const [promoLoading, setPromoLoading] = useState(false);
   const [promoError, setPromoError] = useState<string | null>(null);
-  const [promoApplied, setPromoApplied] = useState<PromoResult | null>(null);
+  const { countryCode, setCountryCode, shippingRule, promoApplied, setPromoApplied } = cart;
   const [cartToast, setCartToast] = useState("");
   const [cartToastOpen, setCartToastOpen] = useState(false);
-  const defaultCountry = useMemo(() => {
-    if (locale === "de") return "DE";
-    if (locale === "nl") return "NL";
-    if (locale === "da") return "DK";
-    if (locale === "no") return "NO";
-    if (locale === "it") return "IT";
-    if (locale === "us") return "US";
-    if (locale === "en") return "GB"; // Default fallback for en
-    return "GB";
-  }, [locale]);
-
-  const [countryCode, setCountryCode] = useState(defaultCountry);
-  const [zipCode, setZipCode] = useState("");
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setCountryCode(defaultCountry);
-  }, [defaultCountry]);
-
-  useEffect(() => {
-    setZipCode("");
-  }, [countryCode]);
 
   useEffect(() => {
     if (!dropdownOpen) return;
@@ -152,19 +96,7 @@ export default function CartPageClient({
     return () => document.removeEventListener("pointerdown", handleClickOutside);
   }, [dropdownOpen]);
 
-  const isShippingRequired = locale !== "it" && countryCode !== "IT";
-  const isZipValid = !isShippingRequired || zipCode.trim().length >= 3;
-  const isCountryNotAllowed = countryCode !== "IT";
-  const isCheckoutBlocked = (isShippingRequired && !isZipValid) || isCountryNotAllowed;
-
-  const [totals, setTotals] = useState<Totals>({
-    items: [],
-    subtotalCents: 0,
-    discountCents: 0,
-    vatCents: 0,
-    shippingCents: 0,
-    totalCents: 0,
-  });
+  const isCheckoutBlocked = countryCode !== "IT";
 
   const cartLines = cart.lines;
   const lines = useMemo(() => cartLines ?? [], [cartLines]);
@@ -175,18 +107,12 @@ export default function CartPageClient({
     return catalog.filter((prod) => !inCartIds.includes(prod.id)).slice(0, 3);
   }, [catalog, lines]);
 
-  const shippingRule = getShippingRule(countryCode);
-  const remainingForFreeShipping = Math.max(0, shippingRule.freeShippingThresholdCents + 1 - totals.subtotalCents);
-
-  const linesCount = lines.length;
+  const viewed = useRef(false);
   useEffect(() => {
-    track({ type: "view_cart", data: { itemsCount: linesCount, isTest: lines.length > 0 && lines.every((line) => line.productId === "prodotto-test") } });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
-    void refreshAvailability();
-  }, [refreshAvailability]);
+    if (!cart.hydrated || viewed.current) return;
+    viewed.current = true;
+    track({ type: "view_cart", data: { itemsCount: lines.length, isTest: lines.length > 0 && lines.every(line => line.productId === "prodotto-test") } });
+  }, [cart.hydrated, lines]);
 
   const computed = useMemo(() => {
     return lines.map((line) => {
@@ -198,7 +124,7 @@ export default function CartPageClient({
       const unitPriceCents = variant?.priceCents ?? 0;
       const imageSrc = variant?.imageSrc ?? product?.imageSrc ?? "";
       const imageAlt = variant?.imageAlt ?? product?.imageAlt ?? title;
-      const href = productHref(product, locale);
+      const href = productHref(product, locale, line.variantId);
 
       return {
         productId: line.productId,
@@ -207,6 +133,7 @@ export default function CartPageClient({
         title,
         subtitle,
         unitPriceCents,
+        compareAt: variant?.compareAtPriceCents,
         lineTotalCents: unitPriceCents * line.qty,
         imageSrc,
         imageAlt,
@@ -216,11 +143,7 @@ export default function CartPageClient({
     });
   }, [catalog, lines, locale, t]);
 
-  const promoCode = promoApplied?.code;
-  const pricingKey = JSON.stringify([lines, promoCode, countryCode, locale, previewVersion]);
-  const payment = totals.pricingKey === pricingKey && totals.payment?.currency === currency ? totals.payment : undefined;
-  const pricingItems = payment?.items ?? (currency === "EUR" ? totals.items : undefined);
-  const awaitingPayment = currency !== "EUR" && !payment;
+  const { totals, payment, pricingItems, awaitingPayment, failed, remainingForFreeShipping, setPreviewVersion } = useCartQuote(true);
 
   const pricingItemsByKey = useMemo(() => {
     return new Map(
@@ -246,70 +169,6 @@ export default function CartPageClient({
     setCartToastOpen(true);
     clearAvailabilityNotice();
   }, [catalog, clearAvailabilityNotice, lastAvailabilityNotice, statusText, t]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    async function refreshTotals() {
-      if (lines.length === 0) {
-        if (!cancelled) {
-          setTotals({
-            items: [],
-            subtotalCents: 0,
-            discountCents: 0,
-            vatCents: 0,
-            shippingCents: 0,
-            totalCents: 0,
-          });
-        }
-        return;
-      }
-
-      try {
-        const response = await fetch("/api/checkout", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            items: lines.map((item) => ({
-              productId: item.productId,
-              variantId: item.variantId,
-              qty: item.qty,
-            })),
-            promotionCode: promoCode,
-            countryCode,
-            locale,
-          }),
-        });
-
-        if (!response.ok) return;
-
-        const data = (await response.json()) as Totals;
-        if (!cancelled) {
-          if (promoCode && !data.promotionApplied) {
-            setPromoApplied(null);
-          }
-          setTotals({
-            pricingKey,
-            payment: data.payment,
-            items: Array.isArray(data.items) ? data.items : [],
-            subtotalCents: Number(data.subtotalCents ?? 0),
-            discountCents: Number(data.discountCents ?? 0),
-            vatCents: Number(data.vatCents ?? 0),
-            shippingCents: Number(data.shippingCents ?? 0),
-            totalCents: Number(data.totalCents ?? 0),
-            promotionApplied: data.promotionApplied,
-          });
-        }
-      } catch {
-        // ignore
-      }
-    }
-
-    refreshTotals();
-    return () => {
-      cancelled = true;
-    };
-  }, [lines, promoCode, countryCode, locale, pricingKey]);
 
   async function handleApplyPromo() {
     const code = promoInput.trim();
@@ -353,79 +212,16 @@ export default function CartPageClient({
   }
 
   async function handleCheckout() {
+    if (!payment || payLoading || isCheckoutBlocked || promoLoading) return;
     setPayError(null);
     setPayLoading(true);
-
-    try {
-      if (lines.length === 0) throw new Error(t("errors.empty_cart"));
-
-      if (computed.some((line) => !line.valid)) {
-        throw new Error(t("errors.invalid_products"));
-      }
-
-      track({
-        type: "begin_checkout",
-        data: {
-          isTest: lines.length > 0 && lines.every((line) => line.productId === "prodotto-test"),
-          itemsCount: lines.length,
-          totalCents: totals.totalCents,
-        },
-      });
-
-      const idemKey = (globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`)
-        .toString()
-        .slice(0, 200);
-
-      const orderBody: Record<string, unknown> = {
-        items: lines.map((item) => ({
-          productId: item.productId,
-          variantId: item.variantId,
-          qty: item.qty,
-        })),
-        locale,
-        countryCode,
-        ...(payment ? { expectedPayment: { currency, totalCents: payment.totalCents } } : {}),
-      };
-      if (isShippingRequired) {
-        orderBody.customer = {
-          countryCode,
-          postalCode: zipCode.trim(),
-        };
-      }
-      if (promoApplied?.code) {
-        orderBody.promotionCode = promoApplied.code;
-      }
-
-      const response = await fetch("/api/order", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Idempotency-Key": idemKey,
-        },
-        body: JSON.stringify(orderBody),
-      });
-
-      if (!response.ok) {
-        const message = await response.text().catch(() => "");
-        if (response.status === 409 && message.includes("CHECKOUT_PRICE_CHANGED")) {
-          setPreviewVersion((version) => version + 1);
-          throw new Error("CHECKOUT_PRICE_CHANGED");
-        }
-        throw new Error(translateCartCheckoutError(message || "Checkout non disponibile", t));
-      }
-
-      const data = await response.json().catch(() => ({}));
-      const url = data?.checkoutUrl;
-
-      if (typeof url === "string" && url.startsWith("http")) {
-        window.location.href = url;
-        return;
-      }
-
-      throw new Error(t("errors.missing_checkout_url"));
-    } catch (error: unknown) {
-      setPayError(translateCartCheckoutError((error as Error)?.message, t));
-    } finally {
+    const result = await goToCassa(lines, {
+      promotionCode: promoApplied?.code, countryCode, totalCents: totals.totalCents,
+      expectedPayment: { currency, totalCents: payment.totalCents },
+    });
+    if (!result.ok) {
+      if (result.message === "CHECKOUT_PRICE_CHANGED") setPreviewVersion(v => v + 1);
+      setPayError(translateCartCheckoutError(result.message, t));
       setPayLoading(false);
     }
   }
@@ -434,7 +230,7 @@ export default function CartPageClient({
     <>
       <ToggleMessage open={cartToastOpen} message={cartToast} onClose={() => setCartToastOpen(false)} />
       <section className="bg-zinc-50 min-h-[calc(100vh-80px)]" data-testid="cart-page">
-        <div className="mx-auto max-w-6xl px-6 pb-24 pt-16 md:pt-20">
+        <div className="mx-auto max-w-6xl px-3 pb-16 pt-6 sm:px-6 md:pt-10">
           <div className="flex items-end justify-between gap-4">
             <div>
               <div className="text-xs tracking-[0.22em] text-zinc-500 uppercase">{t("page.eyebrow")}</div>
@@ -477,136 +273,19 @@ export default function CartPageClient({
                     </p>
                   </div>
                   <div className="mt-2 sm:mt-0 flex items-center gap-1.5 rounded-full border border-black/5 bg-zinc-50 px-2.5 py-1 text-[10px] text-zinc-600">
-                    <span>{t("page.free_shipping_notice", { amount: formatPrice(shippingRule.freeShippingThresholdCents) })}</span>
+                    <span>{t("commerce.shipping", { fee: formatPrice(shippingRule.shippingFlatCents), threshold: formatPrice(shippingRule.freeShippingThresholdCents) })}</span>
                   </div>
                 </div>
 
-                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  {recommendations.map((prod) => {
-                    const firstVariant = prod.variants[0];
-                    const price = firstVariant?.priceCents ?? 0;
-                    return (
-                      <div 
-                        key={prod.id} 
-                        className="group relative flex flex-col h-full overflow-hidden rounded-[5px] border border-[#ede8e0] bg-white text-[#1f1a17] shadow-[0_2px_8px_rgba(31,26,23,0.18)] transition-all duration-300 hover:-translate-y-[4px] hover:shadow-[0_8px_20px_rgba(31,26,23,0.25)] transform-gpu"
-                      >
-                        {/* Immagine prodotto in risalto - aspetto verticale */}
-                        <div className="relative aspect-[4/4.5] w-full overflow-hidden bg-white flex items-center justify-center p-3">
-                          <Link 
-                            href={productHref(prod, locale)}
-                            className="relative h-full w-full block bg-transparent"
-                            aria-label={prod.title}
-                          >
-                            {prod.imageSrc ? (
-                              <Image
-                                src={prod.imageSrc}
-                                alt={prod.imageAlt ?? prod.title}
-                                fill
-                                sizes="(min-width: 640px) 250px, 100vw"
-                                className="object-contain p-2 transition-transform duration-500 group-hover:scale-[1.04]"
-                              />
-                            ) : (
-                              <div className="h-full w-full bg-transparent" />
-                            )}
-                          </Link>
-
-                          {/* Badge sovrapposto, stile premium */}
-                          {prod.badge && (
-                            <span className="absolute left-2.5 top-2.5 rounded-[4px] bg-[#d29b46] px-1.5 py-[3px] text-[8px] font-bold tracking-[0.08em] text-white uppercase z-10 shadow-sm">
-                              {prod.badge}
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Area Dettagli */}
-                        <div className="flex flex-1 flex-col p-3.5 bg-white border-t border-[#f0ece6]">
-                          <span className="text-[8px] font-semibold tracking-[0.12em] text-[#8a7c6e] uppercase">
-                            {t("page.bestseller_badge")}
-                          </span>
-
-                          <Link 
-                            href={productHref(prod, locale)}
-                            className="mt-1 font-serif text-[0.95rem] font-semibold leading-[1.25] tracking-tight text-[#1f1a17] hover:text-[#8f6d4c] transition-colors line-clamp-2"
-                          >
-                            {prod.title}
-                          </Link>
-
-                          <div className="mt-auto pt-3">
-                            <div className="flex items-baseline gap-1">
-                              <span className="font-sans text-[1.15rem] font-bold tracking-tight text-[#1f1a17]">
-                                {formatPrice(price)}
-                              </span>
-                              <span className="text-[9px] font-medium text-[#8a7c6e] lowercase">
-                                {t("panel.plus_vat")}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!firstVariant) return;
-                                const result = await cart.add(
-                                  { productId: prod.id, variantId: firstVariant.id, qty: 1 },
-                                  { title: prod.title, variantLabel: firstVariant.label }
-                                );
-                                const title = [prod.title, firstVariant.label].filter(Boolean).join(" - ");
-                                if (result.status === "rejected") {
-                                  setCartToast(statusText.addRejected(title));
-                                  setCartToastOpen(true);
-                                  return;
-                                }
-                                track({
-                                  type: "add_to_cart",
-                                  productKey: prod.id,
-                                  variantKey: firstVariant.id,
-                                  data: {
-                                    qty: result.addedQty,
-                                    unitPriceCents: price,
-                                    selectionMethod: "direct",
-                                    variantLabel: firstVariant.label,
-                                    slug: prod.slug,
-                                  },
-                                  cartId: null,
-                                });
-                              }}
-                              className="mt-3 w-full inline-flex h-8 items-center justify-center rounded-[5px] bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700 transition-colors active:scale-95 cursor-pointer shadow-sm"
-                            >
-                              {t("page.buy_now")}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {recommendations.map(prod => (
+                      <CommerceCard key={prod.id} productId={prod.id} source="cart" />
+                    ))}
                 </div>
               </div>
             </div>
           ) : (
             <div>
-              {/* TOP PROMOTION BANNER FOR INTERNATIONAL LOCALES */}
-              {locale !== "it" && (
-                <div className="mt-8 rounded-[5px] border border-emerald-600/15 bg-emerald-50/50 p-4 text-xs font-semibold text-emerald-900 tracking-wide flex items-start gap-3 shadow-[0_4px_12px_rgba(16,185,129,0.03)]">
-                  <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-white font-serif text-[10px] select-none">
-                    %
-                  </div>
-                  <p className="leading-relaxed">
-                    {countryCode === "US" ? (
-                      locale === "de" ? "Aktion: Flatrate-Versand ab 500 € Einkaufswert: 60 € für die USA." :
-                      locale === "nl" ? "Promo: Flat-rate verzending vanaf 500 € aankoop: 60 € voor de VS." :
-                      locale === "da" ? "Kampagne: Fast fragtpris over 500 € køb: 60 € for USA." :
-                      locale === "no" ? "Kampanje: Flat-rate frakt over 500 € kjøp: 60 € for USA." :
-                      `PROMO: Flat rate shipping for orders over ${formatPrice(50000)}: ${formatPrice(6000)} for United States.`
-                    ) : (
-                      locale === "de" ? "Aktion: Flatrate-Versand ab 500 € Einkaufswert: 30 € für Europa." :
-                      locale === "nl" ? "Promo: Flat-rate verzending vanaf 500 € aankoop: 30 € voor Europa." :
-                      locale === "da" ? "Kampagne: Fast fragtpris over 500 € køb: 30 € for Europa." :
-                      locale === "no" ? "Kampanje: Flat-rate frakt over 500 € kjøp: 30 € for Europa." :
-                      `PROMO: Flat rate shipping for orders over ${formatPrice(50000)}: ${formatPrice(3000)} for Europe.`
-                    )}
-                  </p>
-                </div>
-              )}
-
               <div className="mt-8 grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_360px]">
                 <div className="flex flex-col gap-5 md:gap-6">
                   {/* SHIPPING CALCULATOR SECTION FOR INTERNATIONAL LOCALES */}
@@ -614,18 +293,15 @@ export default function CartPageClient({
                     <div className="rounded-[5px] border border-[#132c1c]/10 bg-[#132c1c]/[0.01] p-5 shadow-[0_4px_12px_rgba(19,44,28,0.02)]">
                       <h2 className="font-serif text-base font-semibold text-zinc-900 flex items-center gap-2">
                         <MapPin className="h-5 w-5 text-[#132c1c]" strokeWidth={1.5} />
-                        {shippingLabels.shippingTitle}
+                        {t("commerce.destination")}
                       </h2>
                       <p className="mt-1 text-xs text-zinc-500 max-w-xl">
-                        {shippingLabels.shippingDesc}
+                        {t("commerce.italyOnly")}
                       </p>
                     
                     <div className="mt-4 flex flex-col gap-4 sm:flex-row sm:items-end">
                       {/* Custom Flag Dropdown */}
                       <div className="w-full sm:w-64" ref={dropdownRef}>
-                        <label className="block text-[10px] font-bold text-zinc-400 uppercase tracking-[0.12em] mb-1.5">
-                          {shippingLabels.country}
-                        </label>
                         <div className="relative">
                           <button
                             type="button"
@@ -663,7 +339,7 @@ export default function CartPageClient({
                                       : "text-zinc-700 hover:bg-zinc-50"
                                   )}
                                 >
-                                  <FlagIcon locale={c.flag} className="h-2.5 w-4 shrink-0 rounded-[1px] shadow-sm" />
+                                  <FlagIcon locale={getFlagLocale(c.code)} className="h-2.5 w-4 shrink-0 rounded-[1px] shadow-sm" />
                                   <span>{c.name}</span>
                                 </button>
                               ))}
@@ -672,47 +348,24 @@ export default function CartPageClient({
                         </div>
                       </div>
 
-                      {/* ZIP / CAP Input */}
-                      {countryCode !== "IT" && (
-                        <div className="flex-1">
-                          <label htmlFor="shipping-zip" className="block text-[10px] font-bold text-zinc-400 uppercase tracking-[0.12em] mb-1.5">
-                            {shippingLabels.zipCode}
-                          </label>
-                          <input
-                            id="shipping-zip"
-                            type="text"
-                            value={zipCode}
-                            onChange={(e) => setZipCode(e.target.value)}
-                            placeholder={shippingLabels.zipPlaceholder}
-                            className="w-full h-10 rounded-[5px] border border-black/10 bg-white px-3 text-xs font-semibold text-zinc-800 placeholder-zinc-400 transition-colors focus:border-emerald-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/20"
-                          />
-                        </div>
-                      )}
-                    </div>
-                    
-                    {isCheckoutBlocked && (
-                      <div className="mt-3 text-xs text-amber-700 font-semibold flex items-center gap-1.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-pulse" />
-                        {shippingLabels.blockMessage}
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
 
                 {computed.map((line) => (
                   (() => {
                     const pricingItem = pricingItemsByKey.get(`${line.productId}:${line.variantId}`);
                     const displayUnitPriceCents = pricingItem?.unitPriceCents ?? convertStorefrontCents(line.unitPriceCents, locale);
                     const displayLineTotalCents = pricingItem?.lineSubtotalCents ?? displayUnitPriceCents * line.qty;
-                    const maxQty = getAvailableQty(line.productId, line.variantId) ?? 99;
+                    const maxQty = Math.min(99, getAvailableQty(line.productId, line.variantId) ?? 99);
                     return (
                       <div
                         key={`${line.productId}:${line.variantId}`}
-                        className="flex gap-4 rounded-[5px] border border-black/[0.06] bg-white p-5 shadow-[0_8px_24px_rgba(24,24,27,0.06)] sm:gap-6"
+                        className="flex gap-2 rounded-[5px] border border-black/[0.06] bg-white p-3 sm:p-5 shadow-[0_8px_24px_rgba(24,24,27,0.06)] sm:gap-6"
                       >
                         <Link
                           href={line.href}
-                          className="relative h-28 w-24 shrink-0 overflow-hidden rounded-[5px] bg-transparent sm:h-32 sm:w-28"
+                          className="relative h-24 w-16 shrink-0 overflow-hidden rounded-[5px] bg-transparent sm:h-32 sm:w-28"
                           aria-label={t("page.open_product", { title: line.title })}
                         >
                           {line.imageSrc ? (
@@ -731,27 +384,28 @@ export default function CartPageClient({
                         <div className="flex min-w-0 flex-1 flex-col justify-between py-1">
                           <div className="flex items-start justify-between gap-3">
                             <div className="min-w-0">
-                              <Link href={line.href} className="truncate font-serif text-[17px] text-zinc-900 hover:underline sm:text-xl">
+                              <Link href={line.href} className="font-serif text-[17px] leading-tight text-zinc-900 hover:underline sm:text-xl">
                                 {line.title}
                               </Link>
                               {line.subtitle ? (
-                                <div className="mt-1 truncate text-[11px] tracking-[0.18em] text-zinc-500 sm:text-[13px]">
+                                <div className="mt-1 text-[11px] tracking-wide text-zinc-500 sm:text-[13px]">
                                   {line.subtitle}
                                 </div>
                               ) : null}
                             </div>
 
-                            <div className="text-right">
+                            <div className="shrink-0 text-right">
                               <div className="text-sm font-medium tracking-[0.08em] text-zinc-900 sm:text-base">
                                 {formatPayment(displayLineTotalCents)}
                               </div>
                               <div className="mt-1 text-[10px] text-zinc-400 sm:text-xs sm:text-zinc-500">
+                                {line.compareAt && line.compareAt > line.unitPriceCents ? <del className="mr-1">{formatPrice(line.compareAt)}</del> : null}
                                 {t("common.per_item_with_price", { price: formatPayment(displayUnitPriceCents) })}
                               </div>
                             </div>
                           </div>
 
-                          <div className="mt-5 flex items-center justify-between gap-3 sm:mt-6">
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 sm:mt-6">
                             <div className="flex h-9 items-center overflow-hidden rounded-[5px] border border-black/10 bg-white shadow-sm sm:h-10">
                               <button
                                 type="button"
@@ -872,68 +526,16 @@ export default function CartPageClient({
               <aside className="h-fit rounded-[5px] border border-black/[0.06] bg-white p-6 shadow-[0_8px_24px_rgba(24,24,27,0.06)] lg:sticky lg:top-28">
                 <div className="text-sm tracking-[0.12em] text-zinc-700">{t("page.summary")}</div>
 
-
-
-                {/* PROGRESS BAR FOR FREE SHIPPING / FLAT RATE OVERRIDE */}
-                {totals.subtotalCents > 0 && (
-                  <div className="mt-4 rounded-[5px] border border-zinc-100 bg-zinc-50/50 p-3.5 text-xs text-zinc-600">
-                    {locale === "it" ? (
-                      remainingForFreeShipping > 0 ? (
-                        <div>
-                          <div className="flex items-center justify-between font-medium text-zinc-800">
-                            <span>{t("page.free_shipping_progress", { amount: formatPrice(remainingForFreeShipping) })}</span>
-                          </div>
-                          <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
-                            <div 
-                              className="h-full bg-emerald-600 transition-all duration-500 ease-out"
-                              style={{ width: `${Math.min(100, (totals.subtotalCents / shippingRule.freeShippingThresholdCents) * 100)}%` }}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-2 font-medium text-emerald-600">
-                          <span>{t("page.free_shipping_unlocked")}</span>
-                        </div>
-                      )
-                    ) : (
-                      (() => {
-                        const thresholdCents = 50000; // 500.00 EUR
-                        const remainingCents = Math.max(0, thresholdCents - totals.subtotalCents);
-                        const progressPct = Math.min(100, (totals.subtotalCents / thresholdCents) * 100);
-                        const flatCost = formatPrice(countryCode === "US" ? 6000 : 3000);
-                        
-                        return remainingCents > 0 ? (
-                          <div>
-                            <div className="flex flex-col gap-1.5">
-                              <span className="font-semibold text-zinc-800">
-                                {locale === "de" ? `Noch ${formatPrice(remainingCents)} bis zum Flatrate-Versand (${flatCost})` :
-                                 locale === "nl" ? `Nog ${formatPrice(remainingCents)} tot flat-rate verzending (${flatCost})` :
-                                 locale === "da" ? `Mangler ${formatPrice(remainingCents)} for fast fragtpris (${flatCost})` :
-                                 locale === "no" ? `Mangler ${formatPrice(remainingCents)} for flat-rate frakt (${flatCost})` :
-                                 `Add ${formatPrice(remainingCents)} more to unlock flat rate shipping (${flatCost})`}
-                              </span>
-                            </div>
-                            <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-zinc-200">
-                              <div 
-                                className="h-full bg-emerald-600 transition-all duration-500 ease-out"
-                                style={{ width: `${progressPct}%` }}
-                              />
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2 font-semibold text-emerald-600">
-                            <span>
-                              {locale === "de" ? `Flatrate-Versand freigeschaltet! (${flatCost})` :
-                               locale === "nl" ? `Flat-rate verzending ontgrendeld! (${flatCost})` :
-                               locale === "da" ? `Fast fragtpris låst op! (${flatCost})` :
-                               locale === "no" ? `Flat-rate frakt låst opp! (${flatCost})` :
-                               `Flat rate shipping unlocked! (${flatCost})`}
-                            </span>
-                          </div>
-                        );
-                      })()
-                    )}
-                  </div>
+                {failed && (
+                  <button type="button" className="my-2 text-sm underline" onClick={() => setPreviewVersion(v => v + 1)}>
+                    {t("errors.network_retry")} {t("commerce.retry")}
+                  </button>
+                )}
+                {!awaitingPayment && (
+                  <p role="status" className="my-2 text-xs font-medium text-[#244333]">
+                    {totals.shippingCents === 0 ? t("commerce.earned") :
+                      t("commerce.missing", { amount: formatPrice(remainingForFreeShipping) })}
+                  </p>
                 )}
 
                 <div className="mt-5">
@@ -999,7 +601,6 @@ export default function CartPageClient({
                     </div>
                   ) : null}
 
-
                   <div className="flex items-center justify-between text-zinc-600">
                     <span className="text-[13px]">{t("common.shipping")}</span>
                     <span className="text-sm text-zinc-900">{awaitingPayment ? "—" : formatPayment(payment?.shippingCents ?? totals.shippingCents)}</span>
@@ -1011,7 +612,6 @@ export default function CartPageClient({
                   </div>
                 </div>
 
-
                 {payError ? (
                   <div className="mt-4 text-sm text-red-600" data-testid="cart-pay-error">
                     {payError}
@@ -1020,25 +620,16 @@ export default function CartPageClient({
 
                 <button
                   type="button"
-                  className="mt-6 inline-flex h-12 w-full items-center justify-center rounded-[5px] bg-emerald-600 px-4 text-sm font-medium tracking-[0.10em] text-white shadow-sm transition-all duration-200 hover:bg-emerald-700 disabled:opacity-50"
+                  className="mt-6 inline-flex h-12 w-full items-center justify-center rounded-[5px] bg-[#132c1c] px-4 text-sm font-medium tracking-[0.10em] text-white shadow-sm transition-all duration-200 hover:bg-[#244333] disabled:opacity-50"
                   onClick={handleCheckout}
-                  disabled={payLoading || empty || isCheckoutBlocked || awaitingPayment}
+                  disabled={payLoading || promoLoading || empty || isCheckoutBlocked || awaitingPayment}
                 >
                   {payLoading ? t("page.opening_checkout") : t("page.go_to_checkout")}
                 </button>
 
                 {isCheckoutBlocked && (
                   <p className="mt-2 text-center text-xs text-amber-600 font-semibold">
-                    {isCountryNotAllowed ? (
-                      locale === "de" ? "Käufe in diesem Land sind vorübergehend nicht möglich." :
-                      locale === "nl" ? "Aankopen zijn tijdelijk niet beschikbaar in het geselecteerde land." :
-                      locale === "da" ? "Køb er midlertidigt utilgængelige i det valgte land." :
-                      locale === "no" ? "Kjøp er for øyeblikket ikke tilgjengelig i det valgte landet." :
-                      locale === "it" ? "Acquisti momentaneamente non disponibili nella nazione selezionata." :
-                      "Purchases temporarily unavailable in the selected country."
-                    ) : (
-                      shippingLabels.blockMessage
-                    )}
+                    {t("commerce.italyOnly")}
                   </p>
                 )}
 
@@ -1054,75 +645,10 @@ export default function CartPageClient({
                   <h3 className="text-sm font-semibold tracking-wider text-zinc-900 uppercase">
                     {t("page.you_may_also_like")}
                   </h3>
-                  <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    {recommendations.map((prod) => {
-                      const firstVariant = prod.variants[0];
-                      const price = firstVariant?.priceCents ?? 0;
-                      return (
-                        <div
-                          key={prod.id}
-                          className="flex flex-row items-center gap-4 rounded-[5px] border border-zinc-100 bg-zinc-50/50 p-4 transition-colors hover:bg-zinc-50 sm:flex-col"
-                        >
-                          <Link
-                            href={productHref(prod, locale)}
-                            className="relative h-20 w-16 shrink-0 overflow-hidden rounded-[5px] bg-transparent"
-                            aria-label={prod.title}
-                          >
-                            {prod.imageSrc ? (
-                              <Image
-                                src={prod.imageSrc}
-                                alt={prod.imageAlt ?? prod.title}
-                                fill
-                                sizes="80px"
-                                className="object-contain p-1"
-                              />
-                            ) : (
-                              <div className="h-full w-full bg-transparent" />
-                            )}
-                          </Link>
-
-                          <div className="flex min-w-0 flex-1 flex-col text-left sm:w-full sm:text-center">
-                            <Link href={productHref(prod, locale)} className="truncate text-sm font-medium text-zinc-800 hover:underline">
-                              {prod.title}
-                            </Link>
-                            <div className="mt-1 text-xs font-medium text-zinc-500">
-                              {formatPrice(price)}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                if (!firstVariant) return;
-                                const result = await cart.add(
-                                  { productId: prod.id, variantId: firstVariant.id, qty: 1 },
-                                  { title: prod.title, variantLabel: firstVariant.label }
-                                );
-                                const title = [prod.title, firstVariant.label].filter(Boolean).join(" - ");
-                                if (result.status === "rejected") {
-                                  setCartToast(statusText.addRejected(title));
-                                  setCartToastOpen(true);
-                                  return;
-                                }
-                                track({
-                                  type: "add_to_cart",
-                                  productKey: prod.id,
-                                  variantKey: firstVariant.id,
-                                  data: {
-                                    qty: result.addedQty,
-                                    unitPriceCents: price,
-                                    selectionMethod: "direct",
-                                    variantLabel: firstVariant.label,
-                                    slug: prod.slug,
-                                  },
-                                });
-                              }}
-                              className="mt-3 inline-flex h-8 items-center justify-center rounded-[5px] bg-emerald-600 px-3 text-xs font-medium tracking-wide text-white transition-colors hover:bg-emerald-700 active:scale-95 cursor-pointer"
-                            >
-                              {t("page.add_more")}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
+                  <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                    {recommendations.map(prod => (
+                      <CommerceCard key={prod.id} productId={prod.id} source="cart" />
+                    ))}
                   </div>
                 </div>
               )}

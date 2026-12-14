@@ -1,7 +1,7 @@
 "use client";
 
 import Script from "next/script";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { browserAnalyticsExcluded } from "@/lib/analytics/exclusion";
 
@@ -13,6 +13,7 @@ const SAFE_GOOGLE_ID_RE = /^(?:G|AW|GT)-[A-Z0-9-]+$/i;
 const SAFE_META_ID_RE = /^[0-9]{6,25}$/;
 
 export default function AdPlatforms() {
+  const lastPath = useRef<string | null>(null);
   const pathname = usePathname();
   const ga4Id = SAFE_GOOGLE_ID_RE.test(GA4_ID) ? GA4_ID : "";
   const googleAdsId = SAFE_GOOGLE_ID_RE.test(GOOGLE_ADS_ID) ? GOOGLE_ADS_ID : "";
@@ -25,9 +26,13 @@ export default function AdPlatforms() {
     if (/(?:^|;\s*)internal=1(?:;|$)/.test(document.cookie)) return;
     if (/(?:^|;\s*)analytics_consent=0(?:;|$)/.test(document.cookie)) return;
 
+    // The inline scripts own the first view, including when hydration precedes gtag.
+    if (lastPath.current === null) { lastPath.current = pathname; return; }
+    if (lastPath.current === pathname) return;
     if (ga4Id && typeof window.gtag === "function") {
-      window.gtag("config", ga4Id, { page_path: pathname });
+      window.gtag("event", "page_view", { page_path: pathname, send_to: ga4Id });
     }
+    lastPath.current = pathname;
     if (metaPixelId && typeof window.fbq === "function") {
       window.fbq("track", "PageView");
     }
@@ -51,7 +56,7 @@ export default function AdPlatforms() {
               var internalTraffic = /(?:^|;\\s*)(?:internal=1|analytics_excluded=1|analytics_consent=0)(?:;|$)/.test(document.cookie);
               if (!internalTraffic) {
                 gtag('js', new Date());
-                ${ga4Id ? `gtag('config', '${ga4Id}', { send_page_view: false });` : ""}
+                ${ga4Id ? `gtag('config', '${ga4Id}', { send_page_view: true });` : ""}
                 ${googleAdsId ? `gtag('config', '${googleAdsId}');` : ""}
               }
             `}
@@ -73,6 +78,7 @@ export default function AdPlatforms() {
               s.parentNode.insertBefore(t,s)}(window, document,'script',
               'https://connect.facebook.net/en_US/fbevents.js');
               fbq('init', '${metaPixelId}');
+              fbq('track', 'PageView');
             }
           `}
         </Script>

@@ -6,7 +6,7 @@ import { normalizeTrafficCountry } from "@/lib/server/trafficGeography";
 import { acquisitionSource } from "@/lib/analytics/acquisition";
 import { analyticsCookieValue, hasAnalyticsExclusion } from "@/lib/analytics/exclusion";
 import { blogProductClickData } from "@/lib/analytics/blogProductClick";
-import { isCartSelectionMethod, parseCartSnapshot } from "@/lib/analytics/cartSnapshot";
+import { isCartSource, isCartSelectionMethod, parseCartSnapshot } from "@/lib/analytics/cartSnapshot";
 import { campaignAcquisitionHint, sanitizeCampaignAttribution } from "@/lib/analytics/campaign";
 import { ACTIVE_EXCLUSION, adminSessionTokenHash, analyticsEnvironment, exclusionId, internalBrowserVisitor } from "./internalTrafficCookie";
 
@@ -58,6 +58,7 @@ export function prepareAnalyticsEvents(events: IncomingEvent[], req: Request, no
       if (typeof source[key] === "number" && Number.isFinite(source[key])) data[key] = source[key];
     }
     if (event.type === "blog_product_click") Object.assign(data, blogProductClickData(source));
+    if (event.type === "add_to_cart" && isCartSource(source.source)) data.source = source.source;
     if (event.type === "add_to_cart" && isCartSelectionMethod(source.selectionMethod)) {
       data.selectionMethod = source.selectionMethod;
     }

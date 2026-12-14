@@ -61,10 +61,10 @@ function isLikelyDelayed(methodTypes: string[] | null | undefined, paymentStatus
   return false;
 }
 
-function formatDateTime(d: Date | string | null | undefined) {
+function formatDateTime(d: Date | string | null | undefined, locale: string) {
   if (!d) return null;
   const date = typeof d === "string" ? new Date(d) : d;
-  return date.toLocaleString("it-IT");
+  return date.toLocaleString(locale === "us" ? "en-US" : locale);
 }
 
 function sumQty(items: Item[]) {
@@ -157,13 +157,16 @@ async function CheckoutSuccessPage({
   const { locale } = await params;
   setRequestLocale(locale);
   const t = await getTranslations({ locale, namespace: "Cart" });
+  const tp = await getTranslations({ locale, namespace: "Products" });
   const sp = await Promise.resolve(searchParams);
-  let orderId = getOne(sp.orderId);
   const sessionId = getOne(sp.session_id);
 
   const catalog = (await readCatalog()) as unknown as Product[];
 
-  // 1) Stripe session (per payment_status e metodo)
+  const order = sessionId ? await prisma.order.findUnique({
+    where: { stripeCheckoutSessionId: sessionId }, include: { items: true },
+  }) : null;
+
   let stripeSession: Stripe.Checkout.Session | null = null;
   let paymentMethodTypes: string[] | null | undefined;
   let stripePaymentStatus: string | null = null;
@@ -171,14 +174,13 @@ async function CheckoutSuccessPage({
   // ✅ metodo reale “live” (se non ancora salvato)
   let realMethodLabelFromStripe: string | null = null;
 
-  const stripe = sessionId ? getStripeOrNull() : null;
+  const stripe = order && sessionId ? getStripeOrNull() : null;
   if (sessionId && stripe) {
     try {
       stripeSession = await stripe.checkout.sessions.retrieve(sessionId, {
         expand: ["payment_intent"],
       });
 
-      orderId = orderId ?? (stripeSession.metadata?.orderId as string | undefined) ?? undefined;
       stripePaymentStatus = stripeSession.payment_status ?? null;
 
       paymentMethodTypes =
@@ -205,52 +207,6 @@ async function CheckoutSuccessPage({
     }
   }
 
-  if (!orderId && !sessionId) {
-    return (
-      <>
-        <main className="min-h-[70vh] bg-gradient-to-b from-neutral-50 to-white">
-          <div className="mx-auto max-w-4xl px-4 py-12">
-            <div className="rounded-3xl border border-neutral-200 bg-white p-8 shadow-sm">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-semibold text-neutral-900">Pagamento completato</h1>
-                  <p className="mt-2 text-sm text-neutral-600">
-                    Non riesco a recuperare i dettagli dell’ordine.
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-6">
-                <Link
-                  href="/"
-                  className="inline-flex items-center justify-center rounded-xl bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:opacity-90"
-                >
-                  {t("page.back_to_shop")}
-                </Link>
-              </div>
-            </div>
-          </div>
-        </main>
-        <Footer />
-      </>
-    );
-  }
-
-  // 2) DB: prima per orderId, altrimenti per stripeSessionId
-  let order = orderId
-    ? await prisma.order.findUnique({
-      where: { id: orderId },
-      include: { items: true },
-    })
-    : null;
-
-  if (!order && sessionId) {
-    order = await prisma.order.findFirst({
-      where: { stripeCheckoutSessionId: sessionId },
-      include: { items: true },
-    });
-  }
-
   if (!order) {
     return (
       <>
@@ -259,16 +215,16 @@ async function CheckoutSuccessPage({
             <div className="rounded-3xl border border-neutral-200 bg-white p-8 shadow-sm">
               <div className="flex items-start justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl font-semibold text-neutral-900">Pagamento completato</h1>
+                  <h1 className="text-2xl font-semibold text-neutral-900">{t("cancel.order_details_unavailable")}</h1>
                   <p className="mt-2 text-sm text-neutral-600">
-                    Non riesco a recuperare i dettagli dell’ordine.
+                    {t("commerce.unconfirmed")}
                   </p>
                 </div>
               </div>
 
               <div className="mt-6">
                 <Link
-                  href="/"
+                  href="/shop"
                   className="inline-flex items-center justify-center rounded-xl bg-neutral-900 px-4 py-2 text-sm font-medium text-white hover:opacity-90"
                 >
                   {t("page.back_to_shop")}
@@ -284,7 +240,7 @@ async function CheckoutSuccessPage({
 
   const payment = storedCheckoutPayment(order.paymentPricing);
   const formatAmount = (cents: number) => formatMoney(cents, payment?.currency ?? "EUR", locale);
-  const isPaid = order.status === "PAGATO";
+  const isPaid = !!order.paidAt || order.status === "PAGATO";
   const shouldClearCart = isPaid || (stripePaymentStatus ?? "").toLowerCase() === "paid";
 
   // ✅ METODO:
@@ -308,18 +264,19 @@ async function CheckoutSuccessPage({
         <div className="mx-auto max-w-4xl px-4 py-10 sm:py-12">
           <ClearCartOnSuccess
             shouldClear={shouldClearCart}
+            paidTotalCents={order.paidAt && !order.isTest ? order.totalCents : undefined}
             purchase={
               shouldClearCart && !order.isTest
                 ? {
                     orderId: order.id,
-                    valueEur: order.totalCents / 100,
-                    currency: (order.currency || "eur").toUpperCase(),
+                    valueEur: (payment?.totalCents ?? order.totalCents) / 100,
+                    currency: payment?.currency ?? (order.currency || "eur").toUpperCase(),
                     itemsCount: qtyTotal,
                     items: order.items.map((it) => ({
                       id: it.sku || `${it.productId}:${it.variantId}`,
                       name: it.title,
                       quantity: it.qty,
-                      priceEur: it.unitPriceCents / 100,
+                      priceEur: (storedCheckoutPaymentItem(it.pricingSnapshot)?.unitPriceCents ?? it.unitPriceCents) / 100,
                     })),
                   }
                 : null
@@ -328,9 +285,7 @@ async function CheckoutSuccessPage({
 
           {!isPaid ? (
             <SuccessAutoRefresh
-              orderId={order.id}
               isPaid={isPaid}
-              stripePaymentStatus={stripePaymentStatus}
               delayed={delayed}
               maxAutoSeconds={maxAutoSeconds}
             />
@@ -357,17 +312,17 @@ async function CheckoutSuccessPage({
 
                     <div className="min-w-0">
                       <h1 className="text-2xl font-semibold text-neutral-900">
-                        {isPaid ? "Pagamento riuscito" : "Ordine ricevuto"}
+                        {isPaid ? t("commerce.paid") : t("commerce.pending")}
                       </h1>
 
                       <p className="mt-1 text-sm text-neutral-600">
                         {isPaid ? (
                           <>
-                            Grazie! Il tuo ordine è confermato
+                            {t("commerce.thanks")}
                             {order.orderNumber ? (
                               <>
                                 {" "}
-                                • Numero ordine{" "}
+                                ·{" "}
                                 <span className="font-semibold text-neutral-900">
                                   #{order.orderNumber}
                                 </span>
@@ -375,29 +330,22 @@ async function CheckoutSuccessPage({
                             ) : null}
                           </>
                         ) : (
-                          <>Abbiamo registrato l’ordine. Stiamo confermando il pagamento.</>
+                          <>{t("commerce.checkingPayment")}</>
                         )}
                       </p>
 
                       {order.paidAt ? (
                         <p className="mt-3 text-xs text-neutral-500">
-                          Pagato il{" "}
+                          {t("commerce.paidOn")}{" "}
                           <span className="font-medium text-neutral-900">
-                            {formatDateTime(order.paidAt)}
+                            {formatDateTime(order.paidAt, locale)}
                           </span>
                         </p>
                       ) : null}
 
                       {!isPaid ? (
                         <div className="mt-4 rounded-2xl border border-neutral-200 bg-neutral-50 p-4 text-sm text-neutral-700">
-                          {delayed ? (
-                            <>
-                              Metodo di pagamento non immediato (es. bonifico): la conferma può
-                              arrivare anche dopo <b>1–3 giorni lavorativi</b>.
-                            </>
-                          ) : (
-                            <>Di solito la conferma arriva in pochi secondi.</>
-                          )}
+                          {delayed ? t("commerce.delayed") : t("commerce.checkingPayment")}
                         </div>
                       ) : null}
                     </div>
@@ -409,37 +357,37 @@ async function CheckoutSuccessPage({
                   <div className="flex items-center justify-between gap-4">
                     {/* ✅ ThemeToggle RIMOSSO */}
                     <div className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${statusPillClass}`}>
-                      {isPaid ? "Confermato" : "In attesa"}
+                      {isPaid ? t("commerce.paid") : t("commerce.pending")}
                     </div>
                   </div>
 
                   <div className="mt-4 rounded-2xl border border-neutral-200 bg-white p-5 shadow-sm">
                     <div className="text-xs font-semibold tracking-[0.16em] text-neutral-500">
-                      RIEPILOGO
+                      {t("page.summary")}
                     </div>
 
                     <div className="mt-3 space-y-2 text-sm">
                       <div className="flex items-center justify-between">
-                        <span className="text-neutral-600">Quantità</span>
+                        <span className="text-neutral-600">{t("common.quantity")}</span>
                         <span className="font-medium text-neutral-900">{qtyTotal}</span>
                       </div>
 
                       <div className="flex items-center justify-between">
-                        <span className="text-neutral-600">Totale</span>
+                        <span className="text-neutral-600">{t("common.total")}</span>
                         <span className="text-lg font-semibold text-neutral-900">
                           {formatAmount(payment?.totalCents ?? order.totalCents)}
                         </span>
                       </div>
 
                       <div className="pt-2 text-xs text-neutral-500">
-                        Metodo:{" "}
-                        <span className="font-medium text-neutral-900">{methodLabel}</span>
+                        {t("commerce.method")} ·{" "}
+                        <span className="font-medium text-neutral-900">{methodLabel === "Carta" ? t("commerce.card") : methodLabel.startsWith("Bonifico") ? t("commerce.bank") : methodLabel.startsWith("Addebito") ? "SEPA" : methodLabel}</span>
                       </div>
                     </div>
 
                     <div className="mt-5 grid gap-3">
                       <Link
-                        href="/"
+                        href="/shop"
                         className="inline-flex h-11 w-full items-center justify-center rounded-xl bg-neutral-900 px-4 text-sm font-medium text-white hover:opacity-90"
                       >
                         {t("common.continue_shopping")}
@@ -455,15 +403,17 @@ async function CheckoutSuccessPage({
           <div className="mt-6 rounded-3xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-6">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold tracking-wide text-neutral-900">
-                Prodotti acquistati
+                {t("commerce.products")}
               </h2>
               <span className="text-xs text-neutral-500">
-                {order.items.length} {order.items.length === 1 ? "riga" : "righe"}
+                {t("drawer.items_count", { count: order.items.length })}
               </span>
             </div>
 
             <div className="mt-4 divide-y divide-neutral-200 overflow-hidden rounded-2xl border border-neutral-200">
               {order.items.map((it: Item) => {
+                const titleKey = it.productId + ".title";
+                const labelKey = it.productId + ".variants." + it.variantId;
                 const snap = it.productSnapshot ?? null;
                 const paidItem = storedCheckoutPaymentItem(it.pricingSnapshot);
                 const p = catalog.find((x) => x.id === it.productId);
@@ -496,9 +446,9 @@ async function CheckoutSuccessPage({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
-                          <div className="truncate font-medium text-neutral-900">{it.title}</div>
+                          <div className="truncate font-medium text-neutral-900">{tp.has(titleKey) ? tp(titleKey) : it.title}</div>
                           <div className="mt-1 truncate text-sm text-neutral-600">
-                            {it.variantLabel}
+                            {tp.has(labelKey) ? tp(labelKey) : it.variantLabel}
                           </div>
                         </div>
 
@@ -510,9 +460,9 @@ async function CheckoutSuccessPage({
                       </div>
 
                       <div className="mt-2 inline-flex items-center gap-2 rounded-full bg-neutral-100 px-2.5 py-1 text-xs font-medium text-neutral-700">
-                        <span>Qtà {it.qty}</span>
+                        <span>{t("common.quantity")} {it.qty}</span>
                         <span>•</span>
-                        <span>{formatAmount(paidItem?.unitPriceCents ?? it.unitPriceCents)} / cad.</span>
+                        <span>{t("common.per_item_with_price", { price: formatAmount(paidItem?.unitPriceCents ?? it.unitPriceCents) })}</span>
                       </div>
                     </div>
                   </div>
@@ -521,7 +471,7 @@ async function CheckoutSuccessPage({
             </div>
 
             <p className="mt-4 text-xs text-neutral-500">
-              Riceverai una conferma via email con i dettagli dell’ordine.
+              {t("page.email_confirmation")}
             </p>
           </div>
         </div>

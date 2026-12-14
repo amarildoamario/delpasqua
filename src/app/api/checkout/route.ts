@@ -4,6 +4,8 @@ import { CheckoutSchema } from "@/lib/server/schemas";
 import { rateLimitOrThrow } from "@/lib/server/rateLimit";
 import { enforceBodyLimit } from "@/lib/server/bodyLimit";
 import { computeOrderPricing } from "@/lib/server/pricing";
+import { italyShippingRule } from "@/lib/shippingConfig";
+import { getStoreSettings } from "@/lib/server/settings";
 import { checkoutPayment } from "@/lib/server/checkoutPayment";
 
 function getIP(req: Request) {
@@ -42,6 +44,7 @@ export async function POST(req: Request) {
         vatCents: pricing.vatCents,
         shippingCents: pricing.shippingCents,
         totalCents: pricing.totalCents,
+        shippingRule: italyShippingRule(await getStoreSettings()),
         payment: checkoutPayment(pricing, parsed.data.locale),
         promotionApplied: pricing.promotionApplied,
       },

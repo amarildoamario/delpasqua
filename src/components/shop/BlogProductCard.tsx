@@ -14,6 +14,7 @@ export default function BlogProductCard({ product }: { product: BlogProduct }) {
   const besideTitle = position === "title";
 
   function trackClick() {
+    track({ type: "product_click", productKey, variantKey });
     track({ type: "blog_product_click", productKey, variantKey, data: { article, locale, position } });
   }
 

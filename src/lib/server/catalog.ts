@@ -1,3 +1,4 @@
+import { isActiveWithinWindow, applyProductMerchDiscount } from "./merchPricing";
 import { promises as fs } from "fs";
 import path from "path";
 import { cache } from "react";
@@ -368,11 +369,26 @@ export async function syncInventoryForCatalog(catalog: CatalogInventoryProductLi
   );
 }
 
+// Cache the rules, never the result of evaluating a scheduled discount.
+const readMerchRules = safeUnstableCache(
+  async () => (await prisma.productMerch.findMany()).map(row => ({
+    ...row,
+    startsAt: row.startsAt?.toISOString() ?? null,
+    endsAt: row.endsAt?.toISOString() ?? null,
+  })),
+  ["catalog-merch-rules"],
+  { tags: ["catalog"], revalidate: 60 }
+);
+
 async function readCatalogWithMerchImpl(): Promise<CatalogProduct[]> {
   const products = await readCatalog();
   let merch: ProductMerch[] = [];
   try {
-    merch = await prisma.productMerch.findMany();
+    merch = (await readMerchRules()).map(row => ({
+      ...row,
+      startsAt: row.startsAt ? new Date(row.startsAt) : null,
+      endsAt: row.endsAt ? new Date(row.endsAt) : null,
+    }));
   } catch (err) {
     console.warn("⚠️ Fallback: Database unreachable in readCatalogWithMerch. Using empty promo data.", err);
   }
@@ -385,25 +401,12 @@ async function readCatalogWithMerchImpl(): Promise<CatalogProduct[]> {
     if (!m) return p;
 
     // Check if the promo schedule is active
-    const isPromoActive = (!m.startsAt || m.startsAt <= now) && (!m.endsAt || m.endsAt >= now);
-
-    // Apply the discount to all variant prices if the promo is active
-    const variants = (p.variants || []).map((v) => {
-      let priceCents = v.priceCents ?? 0;
-      if (isPromoActive) {
-        const pct = m.discountPercent ?? 0;
-        const fixed = m.discountCents ?? 0;
-        if (pct > 0) {
-          priceCents = Math.round((priceCents * (100 - pct)) / 100);
-        }
-        if (fixed > 0) {
-          priceCents = Math.max(0, priceCents - fixed);
-        }
-      }
-      return {
-        ...v,
-        priceCents,
-      };
+    const isPromoActive = isActiveWithinWindow({ startsAt: m.startsAt, endsAt: m.endsAt, now });
+    const variants = p.variants.map((v) => {
+      if (!isPromoActive || typeof v.priceCents !== "number") return v;
+      const priceCents = applyProductMerchDiscount(v.priceCents, m);
+      if (priceCents === v.priceCents) return v;
+      return { ...v, priceCents, compareAtPriceCents: v.compareAtPriceCents ?? v.priceCents };
     });
 
     return {
@@ -419,14 +422,8 @@ async function readCatalogWithMerchImpl(): Promise<CatalogProduct[]> {
   });
 }
 
-export const readCatalogWithMerch = cache(async () => {
-  const revision = await readCatalogRevision();
-  return safeUnstableCache(
-    readCatalogWithMerchImpl,
-    ["catalog-merch", revision],
-    { tags: ["catalog"], revalidate: 3600 }
-  )();
-});
+// Evaluate scheduled promotions once per render, including at the window boundaries.
+export const readCatalogWithMerch = cache(readCatalogWithMerchImpl);
 
 export async function readPublicCatalogWithMerch(): Promise<CatalogProduct[]> {
   return filterPublicCatalog(await readCatalogWithMerch());

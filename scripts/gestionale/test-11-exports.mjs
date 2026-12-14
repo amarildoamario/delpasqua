@@ -12,6 +12,8 @@ const BASE_URL = process.env.BASE_URL || "http://localhost:3000";
 export async function run() {
   const db = getPrisma();
   let session;
+  const key = "leonardo_conti_data";
+  const original = await db.setting.findUnique({ where: { key } });
 
   try {
     session = await createTestAdminSession();
@@ -103,7 +105,12 @@ export async function run() {
     const dbVal = await db.setting.findUnique({ where: { key: "leonardo_conti_data" } });
     assert(dbVal !== null, "Setting 'leonardo_conti_data' should be in DB");
     const parsedOverrides = JSON.parse(dbVal.value);
-    assertEqual(parsedOverrides["2026-05"].manualGrossCents, 500000, "Saved gross value should match mock");
+    // Revenue is computed from the ledger. Only the supported adjustments survive sanitization.
+    const month = parsedOverrides["2026-05"];
+    assert(!Object.hasOwn(month, "manualGrossCents"), "Deprecated gross override should be stripped");
+    assertEqual(month.manualGlsCents, 10000, "Saved GLS cost should match mock");
+    assertEqual(month.manualVatCents, 20000, "Saved VAT should match mock");
+    assertEqual(month.manualStripeFeeCents, 7500, "Saved Stripe fees should match mock");
     console.log("✅ Test 5 PASSED: Leonardo Conti overrides updated and verified in DB");
 
     console.log("\n🎉 test-11-exports: all tests passed.");
@@ -111,7 +118,8 @@ export async function run() {
   } finally {
     // Cleanup setting from DB if we set it
     console.log("🧹 Cleaning up exports test resources...");
-    await db.setting.deleteMany({ where: { key: "leonardo_conti_data" } }).catch(() => {});
+    if (original) await db.setting.update({ where: { key }, data: { value: original.value } });
+    else await db.setting.deleteMany({ where: { key } });
     if (session) {
       console.log(`   [DB] Deleting session for token: ${session.token.substring(0, 8)}...`);
       await deleteTestAdminSession(session.token);

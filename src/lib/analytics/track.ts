@@ -5,7 +5,7 @@ import { ANALYTICS_TYPES, analyticsPath, isAdminPath, isVoucherCheckoutPath, typ
 import { AnalyticsQueue, ANALYTICS_BATCH_SIZE, ANALYTICS_FLUSH_MS } from "./queue";
 import { browserAnalyticsExcluded } from "./exclusion";
 import { blogProductClickData } from "./blogProductClick";
-import { isCartSelectionMethod, parseCartSnapshot } from "./cartSnapshot";
+import { isCartSource, isCartSelectionMethod, parseCartSnapshot } from "./cartSnapshot";
 import { parseCampaignFromSearch, sanitizeCampaignAttribution, type CampaignAttribution } from "./campaign";
 import { trackAdAddToCart, trackAdBeginCheckout } from "./adConversions";
 
@@ -32,7 +32,10 @@ function setCookie(name: string, value: string, seconds: number) {
 
 export function analyticsAllowed() {
   if (typeof window === "undefined") return false;
-  if (browserAnalyticsExcluded()) return false;
+  if (browserAnalyticsExcluded() || analyticsCookie("analytics_consent") === "0") {
+    try { sessionStorage.removeItem(CAMPAIGN_STORAGE_KEY); } catch { /* Storage denied. */ }
+    return false;
+  }
   const mode = new URLSearchParams(location.search).get("test_mode");
   if (mode === "1") setCookie("internal", "1", 86400);
   if (mode === "0") setCookie("internal", "", 0);
@@ -112,6 +115,7 @@ export function track(event: Track) {
   for (const key of ["qty", "unitPriceCents", "totalCents", "itemsCount", "fromQty", "toQty", "delta", "resultsCount"]) {
     if (typeof data[key] === "number" && Number.isFinite(data[key])) metricsData[key] = data[key];
   }
+  if (event.type === "add_to_cart" && isCartSource(data.source)) metricsData.source = data.source;
   if (event.type === "add_to_cart" && isCartSelectionMethod(data.selectionMethod)) {
     metricsData.selectionMethod = data.selectionMethod;
   }
@@ -130,13 +134,28 @@ export function track(event: Track) {
   } catch { /* Attribution still works for the current document. */ }
   let campaign: CampaignAttribution | null = parseCampaignFromSearch(location.search, location.pathname);
   try {
+    const savedCampaign = JSON.parse(sessionStorage.getItem(CAMPAIGN_STORAGE_KEY) ?? "null");
+    const prior = savedCampaign?.sessionId === ids.sessionId
+      ? sanitizeCampaignAttribution(savedCampaign.campaign) : null;
     if (campaign) {
-      sessionStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify({ sessionId: ids.sessionId, campaign }));
-    } else {
-      const savedCampaign = JSON.parse(sessionStorage.getItem(CAMPAIGN_STORAGE_KEY) ?? "null");
-      if (savedCampaign?.sessionId === ids.sessionId) {
-        campaign = sanitizeCampaignAttribution(savedCampaign.campaign);
+      // Keep click values in this consenting tab only. Internal events and exports keep
+      // the original, sanitized campaign shape (clickIdType, never the raw identifier).
+      const search = new URLSearchParams(location.search);
+      const clickIds = analyticsCookie("analytics_consent") === "1"
+        ? Object.fromEntries(["gclid", "gbraid", "wbraid"].flatMap(key => {
+            const value = search.get(key);
+            return value && /^[A-Za-z0-9._~-]{1,256}$/.test(value) ? [[key, value]] : [];
+          }))
+        : undefined;
+      // A language or variant switch may carry the same query onto a different path.
+      const fields = ["utmSource", "utmMedium", "utmCampaign", "utmContent", "utmTerm", "clickIdType"] as const;
+      if (prior?.landingPath && fields.every(field => prior[field] === campaign?.[field])
+        && JSON.stringify(savedCampaign.clickIds) === JSON.stringify(clickIds)) {
+        campaign.landingPath = prior.landingPath;
       }
+      sessionStorage.setItem(CAMPAIGN_STORAGE_KEY, JSON.stringify({ sessionId: ids.sessionId, campaign, clickIds }));
+    } else {
+      campaign = prior;
     }
   } catch { /* Attribution still works on the landing page. */ }
   if (campaign) {
@@ -150,7 +169,7 @@ export function track(event: Track) {
     path: analyticsPath(event.path ?? location.pathname),
     referrer,
     cartId, env, isInternal: env !== "prod",
-    data: event.type === "blog_product_click" ? blogProductClickData(data) : metricsData,
+    data: event.type === "blog_product_click" ? { ...metricsData, ...blogProductClickData(data) } : metricsData,
   };
   const pending = getQueue();
   pending.add(item);

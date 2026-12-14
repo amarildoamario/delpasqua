@@ -3,7 +3,7 @@ import Image from "next/image";
 import { getTranslations } from "next-intl/server";
 
 import { Link } from "@/i18n/routing";
-import { readPublicCatalog } from "@/lib/server/catalog";
+import { readPublicCatalogWithMerch } from "@/lib/server/catalog";
 import { getLocalizedProductHref } from "@/lib/productSlugs";
 import { pageMetadata } from "@/lib/seo";
 
@@ -55,7 +55,7 @@ export default async function AcquistaPage({ params }: { params: Promise<{ local
   const { locale } = await params;
   const isEn = locale === "en";
   const tp = await getTranslations({ locale, namespace: "Products" });
-  const products = (await readPublicCatalog()).slice(0, 4);
+  const products = (await readPublicCatalogWithMerch()).slice(0, 4);
 
   return (
     <main className="min-h-screen bg-[#fdfaf7]">
@@ -82,24 +82,25 @@ export default async function AcquistaPage({ params }: { params: Promise<{ local
 
         <div className="mt-14 grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
           {products.map((product) => {
-            const prices = product.variants
-              .map((variant) => variant.priceCents)
-              .filter((price): price is number => typeof price === "number");
-            const minPrice = prices.length > 0 ? Math.min(...prices) : null;
+            const variant = product.variants.filter(v => typeof v.priceCents === "number")
+              .sort((a,b) => Number(a.priceCents) - Number(b.priceCents))[0];
+            if (!variant) return null;
+            const minPrice = variant.priceCents ?? null;
+            const image = variant.imageSrc || product.imageSrc;
             const title = tp(`${product.id}.title`) || product.title || product.id;
             const subtitle = tp(`${product.id}.subtitle`) || product.subtitle || "";
 
             return (
               <Link
                 key={product.id}
-                href={getLocalizedProductHref(product, locale) as never}
+                href={{ ...getLocalizedProductHref(product, locale), query: { v: variant.id } }}
                 prefetch={false}
                 className="group overflow-hidden rounded-[5px] border border-[#ede8e0] bg-white shadow-sm transition hover:-translate-y-1 hover:shadow-lg"
               >
                 <div className="relative aspect-square bg-white">
-                  {product.imageSrc ? (
+                  {image ? (
                     <Image
-                      src={product.imageSrc}
+                      src={image}
                       alt={product.imageAlt ?? title}
                       fill
                       className="object-contain p-5 transition group-hover:scale-[1.03]"
@@ -112,7 +113,7 @@ export default async function AcquistaPage({ params }: { params: Promise<{ local
                   {subtitle ? <p className="mt-1 text-sm text-[#6f6258]">{subtitle}</p> : null}
                   {minPrice !== null ? (
                     <p className="mt-4 text-sm font-semibold text-[#132c1c]">
-                      {isEn ? "From " : "Da "}
+                      {tp.has(product.id + ".variants." + variant.id) ? tp(product.id + ".variants." + variant.id) : variant.label} ·{" "}
                       {formatStorefrontPrice(minPrice, locale)}
                     </p>
                   ) : null}

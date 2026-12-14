@@ -93,13 +93,17 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
 
     // 1. Product details page: /shop/[prodotto] (e.g. /shop/vino-novello/)
     if (routeProduct && (pathname === "/shop/[prodotto]" || (segments[0] === "shop" && segments.length === 2))) {
-      const currentSlug = routeProduct;
+      // The product gallery can change both the slug and the format via replaceState.
+      const currentUrl = mounted ? new URL(window.location.href) : null;
+      const currentSlug = currentUrl?.pathname.split("/").filter(Boolean).at(-1) ?? routeProduct;
+      const variant = currentUrl?.searchParams.get("v");
       const product = findProductBySlug(catalog, currentSlug);
       if (!product) return "/shop";
 
       return {
         pathname: "/shop/[prodotto]",
         params: { prodotto: getLocalizedProductSlug(product, targetLocale) },
+        ...(variant ? { query: { v: variant } } : {}),
       } as const;
     }
 
@@ -312,7 +316,7 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
               </div>
 
               {/* DESKTOP NAV LINKS (Centered/Left-aligned next to logo) */}
-              <div className="hidden flex-1 items-center gap-5 pl-4 md:flex lg:gap-6 xl:gap-7">
+              <div className="hidden flex-1 items-center gap-5 pl-4 xl:flex lg:gap-6 xl:gap-7">
                 {navLinks.map((link) => (
                   <NavLink key={link.href} href={link.href}>
                     {link.label}
@@ -322,17 +326,17 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
 
               {/* ACTIONS (Far right) */}
               <div className="flex items-center gap-2 md:gap-3">
-                <div className="hidden w-20 md:block" />
-                <div className="hidden h-4 w-px bg-stone-200 md:block" />
-                <div className="hidden h-10 w-10 md:block" />
-                <div className="hidden h-10 w-10 md:block" />
+                <div className="hidden w-20 xl:block" />
+                <div className="hidden h-4 w-px bg-stone-200 xl:block" />
+                <div className="hidden h-10 w-10 xl:block" />
+                <div className="hidden h-10 w-10 xl:block" />
 
-                <div className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-black/10 bg-white text-stone-800 md:hidden">
+                <div className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-black/10 bg-white text-stone-800 xl:hidden">
                   <ShoppingCart className="h-5 w-5" strokeWidth={1.5} />
                 </div>
 
                 {/* Mobile hamburger placeholder */}
-                <div className="group inline-flex items-center gap-2 p-2 pr-0 text-stone-800 md:hidden">
+                <div className="group inline-flex items-center gap-2 p-2 pr-0 text-stone-800 xl:hidden">
                   <span className="flex w-6 flex-col gap-[5px]">
                     <span className="block h-[2px] w-full bg-current" />
                     <span className="block h-[2px] w-4 bg-current" />
@@ -405,7 +409,7 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
               </div>
 
               {/* DESKTOP NAV LINKS (Left/Center-aligned next to logo) */}
-              <div className="hidden flex-1 items-center gap-5 pl-4 md:flex lg:gap-6 xl:gap-7">
+              <div className="hidden flex-1 items-center gap-5 pl-4 xl:flex lg:gap-6 xl:gap-7">
                 {navLinks.map((link) => (
                   <NavLink key={link.href} href={link.href}>
                     {link.label}
@@ -415,7 +419,7 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
 
               {/* ACTIONS (Far right: language flag dropdown, BARRA, Cart icon, burger button on mobile) */}
               <div className="flex items-center gap-2 md:gap-3">
-                <div ref={languageMenuRef} className="relative hidden md:block">
+                <div ref={languageMenuRef} className="relative hidden xl:block">
                   <button
                     type="button"
                     aria-haspopup="menu"
@@ -461,11 +465,12 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
                 </div>
 
                 {/* BARRA */}
-                <div className="hidden h-4 w-px bg-stone-200 md:block" />
+                <div className="hidden h-4 w-px bg-stone-200 xl:block" />
 
                 {/* Cart icon */}
-                <div className="hidden md:block">
+                <div className="hidden xl:block">
                   <CartButton
+                    ariaLabel={t("navbar.cart")}
                     icon={<ShoppingCart className="h-5 w-5" strokeWidth={1.5} />}
                     className="h-10 w-10 rounded-full transition-all duration-300 hover:bg-stone-100"
                     badgeColor="green"
@@ -475,7 +480,7 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
                 {/* Desktop account */}
                 <LocaleLink
                   href="/my-account"
-                  className="hidden h-10 w-10 items-center justify-center rounded-full text-stone-700 transition-all duration-300 hover:bg-stone-100 hover:text-stone-900 md:flex"
+                  className="hidden h-10 w-10 items-center justify-center rounded-full text-stone-700 transition-all duration-300 hover:bg-stone-100 hover:text-stone-900 xl:flex"
                   aria-label="Account"
                 >
                   <User className="h-5 w-5" strokeWidth={1.5} />
@@ -491,7 +496,7 @@ export default function Navbar({ initialCatalog }: { initialCatalog: NavbarCatal
 
                 {/* Mobile hamburger menu (top right) */}
                 <SheetTrigger
-                  className="group inline-flex items-center gap-2 p-2 pr-0 text-stone-800 transition-colors hover:text-green-700 md:hidden"
+                  className="group inline-flex items-center gap-2 p-2 pr-0 text-stone-800 transition-colors hover:text-green-700 xl:hidden"
                   aria-label={t("navbar.open_menu")}
                 >
                   <span className="flex w-6 flex-col gap-[5px]">

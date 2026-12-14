@@ -1,10 +1,7 @@
-import { formatStorefrontPrice } from "@/lib/money";
 import { setRequestLocale } from 'next-intl/server';
 import { locales, type Locale } from "@/i18n/pathnames";
-import { readPublicCatalog } from "@/lib/server/catalog";
 import OlioToscanoClient, { type OlioToscanoContent } from "./OlioToscanoClient";
 import { pageMetadata } from "@/lib/seo";
-import { getTranslations } from "next-intl/server";
 
 const pageContent: Record<Exclude<Locale, "es" | "fr" | "us">, OlioToscanoContent> = {
   it: {
@@ -302,33 +299,7 @@ async function OlioToscanoPage({ params }: { params: Promise<{ locale: string }>
   const displayLocale = (activeLocale === "es" || activeLocale === "fr" || activeLocale === "us" ? "en" : activeLocale) as Exclude<Locale, "es" | "fr" | "us">;
   const content = pageContent[displayLocale];
 
-  const tp = await getTranslations({ locale: activeLocale, namespace: "Products" });
-  const hasTranslation = (key: string) => typeof tp.has === "function" && tp.has(key);
-
-  const rawCatalog = await readPublicCatalog();
-  const targetIds = ["evo", "fruttato-medio", "fruttato-intenso"];
-  const products = rawCatalog
-    .filter((p) => targetIds.includes(p.id))
-    .map((product) => {
-      // Find the first variant to get price/label
-      const firstVariant = product.variants?.[0];
-      const priceCents = firstVariant?.priceCents ?? 0;
-      const priceLabel = formatStorefrontPrice(priceCents, activeLocale);
-
-      const title = activeLocale === "it"
-        ? (product.title ?? product.id)
-        : (hasTranslation(`${product.id}.title`) ? tp(`${product.id}.title`) : product.title || product.id);
-
-      return {
-        id: product.id,
-        title,
-        priceLabel,
-        imageSrc: firstVariant?.imageSrc ?? product.imageSrc ?? "",
-        slug: product.slug ?? product.id,
-      };
-    });
-
-  return <OlioToscanoClient locale={activeLocale} content={content} products={products} />;
+  return <OlioToscanoClient locale={activeLocale} content={content}  />;
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
